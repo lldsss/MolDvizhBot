@@ -12,6 +12,7 @@ from unittest.mock import patch
 from database import base
 from database import requests as game
 from database.base import base_run
+from telegram_catalog.objects import BEGOVOY_PHOTO
 
 
 class GameTests(unittest.IsolatedAsyncioTestCase):
@@ -23,6 +24,34 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     def execute(self, query, *parameters):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             return conn.execute(query, parameters).fetchall()
+
+    async def test_begovoy_photo_migration_preserves_card_edits(self):
+        name = "ЖК Дом на Беговой"
+        await base_run()
+        original = await game.get_object("roof", name)
+        for photo in (
+            "https://www.realty.ru/images/objects/original/novostroyka/"
+            "jk_dom_na_begovoy_korp_3_horoshevskoe_sh_12_16_vl_2-20-385/"
+            "1_Qsaa%20(4).jpg",
+            "https://www.kvartiravmoskve.ru/imagecache/"
+            "5798a5fb4225fd2f231c6bf63f9f557c.jpg",
+            "uploaded-file-id",
+            "",
+        ):
+            with self.subTest(photo=photo):
+                self.execute(
+                    "UPDATE objects_roof SET photo = ?, xp = 72 "
+                    "WHERE name = ?",
+                    photo, name,
+                )
+                await base_run()
+                expected = BEGOVOY_PHOTO if photo.startswith("https:") else (
+                    photo
+                )
+                self.assertEqual(
+                    await game.get_object("roof", name),
+                    {**original, "photo": expected, "xp": 72},
+                )
 
     async def test_persistent_storage_and_restart(self):
         with patch.object(base, "PROJECT_DIR", Path("/app")):

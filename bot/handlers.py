@@ -28,7 +28,7 @@ from aiogram.types import (
 from bot import keyboards as kb
 from bot import object_editor, promo_editor
 from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID
-from bot.media import telegram_photo
+from bot.media import PHOTO_CREDITS, telegram_photo
 from database import requests as rq
 
 router = Router()
@@ -245,7 +245,9 @@ async def go(message: Message, command: CommandObject) -> None:
     if picture:
         try:
             await message.reply_photo(
-                picture, caption=caption, parse_mode="HTML"
+                picture,
+                caption=caption + PHOTO_CREDITS.get(result["photo"], ""),
+                parse_mode="HTML",
             )
             return
         except TelegramBadRequest:

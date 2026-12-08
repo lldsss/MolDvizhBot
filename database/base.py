@@ -8,7 +8,13 @@ from functools import wraps
 from pathlib import Path
 
 from bot.config import LEVELS
-from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
+from telegram_catalog.objects import (
+    ABANDONMENTS,
+    BEGOVOY_PHOTO,
+    ROOFS,
+    SHELTERS,
+    TRAINS,
+)
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
 OBJECT_TABLES = {
@@ -157,6 +163,23 @@ def _initialize(connection) -> None:
         ("stalk", ABANDONMENTS),
     ):
         _initialize_catalog(connection, category, objects)
+
+    # Replace the two shipped URLs while preserving administrator uploads.
+    connection.execute(
+        """
+        UPDATE objects_roof SET photo = ?
+        WHERE name = ? AND photo IN (?, ?)
+        """,
+        (
+            BEGOVOY_PHOTO,
+            "ЖК Дом на Беговой",
+            "https://www.realty.ru/images/objects/original/novostroyka/"
+            "jk_dom_na_begovoy_korp_3_horoshevskoe_sh_12_16_vl_2-20-385/"
+            "1_Qsaa%20(4).jpg",
+            "https://www.kvartiravmoskve.ru/imagecache/"
+            "5798a5fb4225fd2f231c6bf63f9f557c.jpg",
+        ),
+    )
 
     connection.executemany(
         """

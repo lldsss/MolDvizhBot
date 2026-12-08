@@ -128,7 +128,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         counts = await game.collection_counts(PLAYER)
         self.assertEqual(sum(total for _, total in counts.values()), 86)
         files = [r["photo"] for r in items if r["photo"].startswith("photos/")]
-        self.assertEqual(len(files), 32)
+        self.assertEqual(len(files), 33)
         with tempfile.TemporaryDirectory() as workdir, chdir(workdir):
             for filename in files:
                 with self.subTest(filename=filename):

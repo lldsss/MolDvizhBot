@@ -1,5 +1,7 @@
 """Игровые объекты. Границы уровней включительные, prim задан в процентах."""
 
+BEGOVOY_PHOTO = "photos/dom_na_begovoy.jpg"
+
 ROOFS = [
     {
         "name": "Триумф-Палас",
@@ -526,10 +528,7 @@ ROOFS = [
         "xp": 32,
         "min_level": 0,
         "last_level": 1000,
-        "photo": (
-            "https://www.kvartiravmoskve.ru/imagecache/"
-            "5798a5fb4225fd2f231c6bf63f9f557c.jpg"
-        ),
+        "photo": BEGOVOY_PHOTO,
     },
     {
         "name": "Eniteo — 46-этажная башня",

@@ -9,7 +9,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards as kb
-from bot.media import telegram_photo
+from bot.media import PHOTO_CREDITS, telegram_photo
 from database import requests as rq
 from database.base import OBJECT_TABLES
 
@@ -126,7 +126,8 @@ async def photo(message: Message, state: FSMContext) -> None:
     if image:
         try:
             await message.answer_photo(
-                image, caption=text, reply_markup=keyboard, parse_mode="HTML"
+                image, caption=text + PHOTO_CREDITS.get(picture, ""),
+                reply_markup=keyboard, parse_mode="HTML",
             )
         except TelegramBadRequest:
             await message.answer(

@@ -108,9 +108,13 @@ export BOT_TOKEN BOT_ADMIN_ID
 Тесты запускают обработчики с имитацией Telegram API и используют временные
 базы SQLite.
 
+Фотография ЖК «Дом на Беговой» сделана Gennady Grachev.
+[Оригинал на Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Moscow,_closeup_of_the_Dom_na_Begovoy_building_(19187645991).jpg)
+и [лицензия CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
+
 ## Релиз 1.0 на Linux с systemd
 
-Архив содержит приложение, тесты, 86 игровых карточек и 32 фотографии.
+Архив содержит приложение, тесты, 86 игровых карточек и 33 фотографии.
 Остальные фото бот запрашивает по ссылкам. Если Telegram отклоняет фото,
 игрок получает результат хода текстом. Для long polling серверу нужен
 исходящий HTTPS-доступ к Telegram. Входящий порт открывать не требуется.
