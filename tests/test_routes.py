@@ -86,9 +86,17 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         message = self.make_message(player, chat, text)
         return await self.send_update(message=message)
 
-    async def callback(self, data, player=PLAYER, owner=PLAYER, chat=GROUP):
+    async def callback(
+        self, data, player=PLAYER, owner=PLAYER, chat=GROUP, *, photo=False
+    ):
         message = self.make_message(self.bot.id, chat, "Кнопки")
         message["from"]["is_bot"] = True
+        if photo:
+            del message["text"]
+            message["photo"] = [{
+                "file_id": "test-photo", "file_unique_id": "unique",
+                "width": 100, "height": 100,
+            }]
         message["reply_to_message"] = self.make_message(owner, chat, "/level")
         query = {
             "id": "123",
@@ -177,6 +185,15 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             stats = await game.get_user_data(player)
             self.assertGreater(stats["last_laz_time"], 0)
 
+    async def test_old_admin_commands_are_removed(self):
+        for command in (
+            "/event", "/object", "/add_promo BONUS 2 10",
+            "/delete_all_promo", "/version", "/cancel",
+        ):
+            with self.subTest(command=command):
+                self.assertEqual(await self.command(command, ADMIN, ADMIN),
+                                 [])
+
     async def test_admin_menu_and_promo_wizard(self):
         self.assertEqual(await self.command("/admin"), [])
         calls = await self.command("/admin", ADMIN, ADMIN)
@@ -210,7 +227,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_promo_delete_requires_current_admin_confirmation(self):
         await game.add_promo("KEEP", 5, 1)
-        calls = await self.command("/delete_all_promo", ADMIN, ADMIN)
+        calls = await self.callback("promo_delete", player=ADMIN, chat=ADMIN)
         prompt = next(c for c in calls if isinstance(c, SendMessage))
         old = prompt.reply_markup.inline_keyboard[0][0].callback_data
         await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
@@ -230,8 +247,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                             if isinstance(c, SendMessage)))
 
     async def test_event_and_promo_management_require_admin(self):
-        await self.command("/add_promo BONUS 2 10", player=ADMIN)
-        await self.command("/delete_all_promo")
+        await game.add_promo("BONUS", xp=10, activations=2)
+        await self.callback("promo_delete")
         calls = await self.command("/promo BONUS")
         self.assertTrue(any(isinstance(c, SendMessage) for c in calls))
         self.assertEqual((await game.get_user_data(PLAYER))["xp_total"], 10)
@@ -260,12 +277,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_version_is_available_only_to_admin(self):
         expected = "Версия бота: 1.0"
-        calls = await self.command("/version", player=ADMIN)
-        replies = [c.text for c in calls if isinstance(c, SendMessage)]
-        self.assertEqual(replies, [expected])
-        self.assertEqual(await self.command("/version"), [])
-
-        calls = await self.command("/event", player=ADMIN)
+        calls = await self.command("/admin", player=ADMIN)
         reply = next(c for c in calls if isinstance(c, SendMessage))
         panel = reply.reply_markup
         buttons = [button for row in panel.inline_keyboard for button in row]
@@ -356,7 +368,9 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(any(isinstance(c, EditMessageText) for c in calls))
 
     async def test_object_editor_preview_confirm_and_cancel(self):
-        self.assertEqual(await self.command("/object"), [])
+        calls = await self.callback("admin_objects")
+        self.assertIsInstance(calls[0], AnswerCallbackQuery)
+        self.assertTrue(calls[0].show_alert)
         await self.callback("admin_objects", player=ADMIN)
         await self.command("roof Башня", player=ADMIN)
         await self.command("20 120 0 4", player=ADMIN)
@@ -378,7 +392,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         await self.callback(code, player=ADMIN)
         obj = await game.get_object("roof", "Башня")
         self.assertEqual((obj["xp"], obj["photo"]), (20, "test-photo"))
-        await self.command("/object", player=ADMIN)
+        await self.callback("admin_objects", player=ADMIN)
         await self.command("roof Башня", player=ADMIN)
         await self.command("25 40 1 5", player=ADMIN)
         calls = await self.command("-", player=ADMIN)
@@ -386,7 +400,11 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         new_code = preview.reply_markup.inline_keyboard[0][0].callback_data
         await self.callback(code, player=ADMIN)
         self.assertEqual(await game.get_object("roof", "Башня"), obj)
-        await self.command("/cancel", player=ADMIN)
+        cancel = preview.reply_markup.inline_keyboard[1][0]
+        self.assertEqual(cancel.text, "Отмена")
+        calls = await self.callback(cancel.callback_data, ADMIN, photo=True)
+        self.assertTrue(any("Панель администратора" in c.text for c in calls
+                            if isinstance(c, SendMessage)))
         await self.callback(new_code, player=ADMIN)
         self.assertEqual(await game.get_object("roof", "Башня"), obj)
 

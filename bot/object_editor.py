@@ -6,12 +6,7 @@ from secrets import token_hex
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import (
-    CallbackQuery,
-    InlineKeyboardButton,
-    InlineKeyboardMarkup,
-    Message,
-)
+from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards as kb
 from bot.media import telegram_photo
@@ -32,19 +27,25 @@ async def begin(message: Message, state: FSMContext) -> None:
     await message.answer(
         "Введите категорию и название, например: roof Дом со шпилем.\n"
         "Категории: roof, ride, stalk, dig. Для изменения существующей "
-        "карточки укажите её точное название. Выход — /cancel.",
-        reply_markup=kb.menu([kb.HOME]),
+        "карточки укажите её точное название.",
+        reply_markup=kb.admin_cancel,
     )
 
 
 async def identity(message: Message, state: FSMContext) -> None:
     parts = (message.text or "").split(maxsplit=1)
     if len(parts) != 2 or parts[0] not in OBJECT_TABLES:
-        await message.answer("Формат: roof Название (или ride, stalk, dig).")
+        await message.answer(
+            "Формат: roof Название (или ride, stalk, dig).",
+            reply_markup=kb.admin_cancel,
+        )
         return
     category, name = parts[0], parts[1].strip()
     if not name or len(name) > 120 or not name.isprintable():
-        await message.answer("Название: одна строка до 120 символов.")
+        await message.answer(
+            "Название: одна строка до 120 символов.",
+            reply_markup=kb.admin_cancel,
+        )
         return
     previous = await rq.get_object(category, name)
     hint = "Новая карточка."
@@ -58,7 +59,8 @@ async def identity(message: Message, state: FSMContext) -> None:
     await state.set_state(Editor.parameters)
     await message.answer(
         f"{hint}\nВведите через пробел: очки, риск в %, "
-        "минимальный и максимальный уровни. Пример: 20 30 0 4."
+        "минимальный и максимальный уровни. Пример: 20 30 0 4.",
+        reply_markup=kb.admin_cancel,
     )
 
 
@@ -74,14 +76,16 @@ async def parameters(message: Message, state: FSMContext) -> None:
     except ValueError:
         await message.answer(
             "Нужно 4 целых числа. Очки: 1–1000000, риск: 0–100, "
-            "уровни: 0–1000 по возрастанию."
+            "уровни: 0–1000 по возрастанию.",
+            reply_markup=kb.admin_cancel,
         )
         return
     await state.update_data(xp=xp, prim=risk, min_level=low, last_level=high)
     await state.set_state(Editor.photo)
     await message.answer(
         "Пришлите фото. Введите «-», чтобы оставить текущее, "
-        "или «без фото», чтобы убрать его."
+        "или «без фото», чтобы убрать его.",
+        reply_markup=kb.admin_cancel,
     )
 
 
@@ -94,27 +98,29 @@ async def photo(message: Message, state: FSMContext) -> None:
     elif (message.text or "").strip().lower() == "без фото":
         picture = ""
     else:
-        await message.answer("Пришлите фото, знак «-» или слова «без фото».")
+        await message.answer(
+            "Пришлите фото, знак «-» или слова «без фото».",
+            reply_markup=kb.admin_cancel,
+        )
         return
     draft = {
         k: data[k] for k in ("name", "xp", "prim", "min_level", "last_level")
     }
     draft["photo"] = picture
     code = "save_object_" + token_hex(8)
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [InlineKeyboardButton(text="Сохранить", callback_data=code)]
-        ]
-    )
+    keyboard = kb.menu([("Сохранить", code)], [kb.CANCEL])
     text = (
         f"<b>{escape(draft['name'])}</b> · /{data['category']}\n\n"
         f"Награда <b>+{draft['xp']}</b> · Риск <b>{draft['prim']}%</b>\n"
         f"Уровни <b>{draft['min_level']}–{draft['last_level']}</b>\n\n"
-        "Проверьте карточку и нажмите «Сохранить». Отмена — /cancel."
+        "Проверьте карточку и нажмите «Сохранить»."
     )
     image = telegram_photo(picture)
     if picture and image is None:
-        await message.answer("Файл отсутствует. Пришлите фото или «без фото».")
+        await message.answer(
+            "Файл отсутствует. Пришлите фото или «без фото».",
+            reply_markup=kb.admin_cancel,
+        )
         return
     if image:
         try:
@@ -122,7 +128,10 @@ async def photo(message: Message, state: FSMContext) -> None:
                 image, caption=text, reply_markup=keyboard, parse_mode="HTML"
             )
         except TelegramBadRequest:
-            await message.answer("Пришлите другое фото или «без фото».")
+            await message.answer(
+                "Пришлите другое фото или «без фото».",
+                reply_markup=kb.admin_cancel,
+            )
             return
     else:
         await message.answer(text, reply_markup=keyboard, parse_mode="HTML")

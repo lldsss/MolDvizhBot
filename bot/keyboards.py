@@ -32,6 +32,8 @@ def menu(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
 
 
 HOME = ("‹ В админ-панель", "admin_home")
+CANCEL = ("Отмена", "admin_home")
+admin_cancel = menu([CANCEL])
 PROMOS = ("‹ К промокодам", "admin_promos")
 admin_panel = menu(
     [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
@@ -66,15 +68,10 @@ event_parameters = InlineKeyboardMarkup(
                 text="Остановить", callback_data="event_stop"
             ),
         ],
-        [InlineKeyboardButton(text="Редактор объектов",
-                              callback_data="admin_objects")],
         [InlineKeyboardButton(text="Сбросить", callback_data="event_reset")],
         [
             InlineKeyboardButton(
                 text="Настройки", callback_data="event_parameters"
-            ),
-            InlineKeyboardButton(
-                text="Версия бота", callback_data="admin_version"
             ),
         ],
         [InlineKeyboardButton(text=HOME[0], callback_data=HOME[1])],
