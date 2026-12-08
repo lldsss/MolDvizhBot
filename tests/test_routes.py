@@ -8,7 +8,11 @@ from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot, Dispatcher
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import (
+    TelegramBadRequest,
+    TelegramForbiddenError,
+    TelegramNetworkError,
+)
 from aiogram.methods import (
     AnswerCallbackQuery,
     EditMessageText,
@@ -184,6 +188,25 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         stats = await game.get_user_data(ADMIN)
         self.assertGreater(stats["last_laz_time"], 0)
         self.assertEqual(await game.all_chats_ids(), [group_id])
+
+    async def test_actions_continue_if_channel_check_fails(self):
+        for offset, error in enumerate(
+            (TelegramBadRequest, TelegramForbiddenError, TelegramNetworkError)
+        ):
+            player_id = PLAYER + offset
+
+            def unavailable(bot, method, *, failure=error, **kwargs):
+                if isinstance(method, GetChatMember):
+                    raise failure(method, "Channel unavailable")
+                return self.telegram_reply(bot, method, **kwargs)
+
+            self.api.side_effect = unavailable
+            with self.subTest(error=error.__name__):
+                with self.assertLogs("bot.handlers", level="WARNING"):
+                    calls = await self.command("/roof", player_id)
+                self.assertTrue(any(isinstance(c, SendPhoto) for c in calls))
+                stats = await game.get_user_data(player_id)
+                self.assertGreater(stats["last_laz_time"], 0)
 
     async def test_actions_require_group_even_for_admin(self):
         for player in (PLAYER, ADMIN):

@@ -104,9 +104,12 @@ async def check_player_access(
     try:
         member = await message.bot.get_chat_member(CHANNEL_ID, player.id)
     except TelegramAPIError as error:
-        logger.warning("Ошибка проверки подписки (%s)", type(error).__name__)
-        await message.reply("Не удалось проверить подписку. Попробуй позже.")
-        return False
+        logger.warning(
+            "Канал %s: пропускаем проверку подписки (%s)",
+            CHANNEL_ID,
+            type(error).__name__,
+        )
+        return True
 
     if member.status in (
         ChatMemberStatus.MEMBER,
