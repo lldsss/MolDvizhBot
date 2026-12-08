@@ -23,7 +23,7 @@ async def begin(message: Message, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(Promo.code)
     await message.answer(
-        "🎟 Шаг 1 из 3\nВведите промокод одним словом, например BONUS.",
+        "🎟 Шаг 1 из 3\nВведите промокод одним словом, например BONUS",
         reply_markup=kb.promo_back,
     )
 
@@ -32,14 +32,14 @@ async def enter_code(message: Message, state: FSMContext) -> None:
     try:
         code = rq.normalize_promo_code(message.text or "")
     except ValueError:
-        await message.answer("Введите от 1 до 128 символов без пробелов.",
+        await message.answer("Введите от 1 до 128 символов без пробелов",
                              reply_markup=kb.promo_back)
         return
     await state.update_data(code=code)
     await state.set_state(Promo.activations)
     await message.answer(
         "👥 Шаг 2 из 3\nСколько игроков смогут активировать код? "
-        "Выберите число или введите своё.",
+        "Выберите число или введите своё",
         reply_markup=kb.menu(
             [(str(n), f"promo_limit_{n}") for n in (1, 10, 50)],
             [kb.PROMOS],
@@ -56,7 +56,7 @@ async def set_number(message: Message, state: FSMContext, value: str) -> None:
             raise ValueError
     except ValueError:
         await message.answer(
-            f"Введите целое число от {minimum} до {rq.MAX_INPUT_NUMBER}.",
+            f"Введите целое число от {minimum} до {rq.MAX_INPUT_NUMBER}",
             reply_markup=kb.promo_back,
         )
         return
@@ -66,7 +66,7 @@ async def set_number(message: Message, state: FSMContext, value: str) -> None:
         await state.set_state(Promo.xp)
         await message.answer(
             "🎯 Шаг 3 из 3\nСколько очков даёт код?\n"
-            "Выберите число или введите своё.",
+            "Выберите число или введите своё",
             reply_markup=kb.menu(
                 [(str(n), f"promo_xp_{n}") for n in (10, 50, 100)],
                 [kb.PROMOS],
@@ -101,14 +101,14 @@ async def ask_delete(message: Message, state: FSMContext) -> None:
     await state.clear()
     await ask_confirmation(
         message, state, Promo.delete, "Удалить все коды",
-        "Удалить все промокоды? Игроки больше не смогут их активировать.",
+        "Удалить все промокоды? Игроки больше не смогут их активировать",
     )
 
 
 async def handle_button(callback: CallbackQuery, state: FSMContext) -> None:
     message = callback.message
     if not isinstance(message, Message):
-        await callback.answer("Откройте /admin ещё раз.", show_alert=True)
+        await callback.answer("Откройте /admin ещё раз", show_alert=True)
         return
     action = callback.data or ""
     if action in ("promo_new", "promo_delete"):
@@ -129,7 +129,7 @@ async def handle_button(callback: CallbackQuery, state: FSMContext) -> None:
     data = await state.get_data()
     if (action != data.get("confirmation")
             or step not in (Promo.create.state, Promo.delete.state)):
-        await callback.answer("Эта кнопка устарела.", show_alert=True)
+        await callback.answer("Эта кнопка устарела", show_alert=True)
         return
     if step == Promo.delete.state:
         result = await rq.delete_all_promo()

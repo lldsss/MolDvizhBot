@@ -41,7 +41,7 @@ PROMOS = ("‹ К промокодам", "admin_promos")
 admin_panel = menu(
     [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
     [("🛠 Редактор объектов", "admin_objects"), ("ℹ️ Версия", "admin_version")],
-    [("📣 Каналы спонсоров", "sponsors:list:0")],
+    [("📣 Каналы спонсоров", "sponsors:list:0"), ("📊 Сводка", "admin_summary")],
 )
 promo_panel = menu(
     [("Создать промокод", "promo_new")],

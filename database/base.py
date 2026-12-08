@@ -86,6 +86,16 @@ SCHEMA = (
     )
     """,
     """
+    CREATE TABLE IF NOT EXISTS user_activity (
+        tg_id INTEGER PRIMARY KEY, first_seen INTEGER, last_seen INTEGER
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_activity (
+        tg_id INTEGER PRIMARY KEY, first_seen INTEGER, last_seen INTEGER
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS event (
         name TEXT PRIMARY KEY NOT NULL, description TEXT NOT NULL,
         cd INTEGER NOT NULL, prim INTEGER NOT NULL,
@@ -183,6 +193,22 @@ def _initialize_catalog(connection, category, objects):
 def _initialize(connection) -> None:
     for statement in SCHEMA:
         connection.execute(statement)
+
+    # Legacy data has a last outing for players, but no first-use dates.
+    connection.execute(
+        """
+        INSERT INTO user_activity (tg_id, last_seen)
+        SELECT tg_id, NULLIF(last_laz_time, 0) FROM users WHERE tg_id > 0
+        ON CONFLICT(tg_id) DO NOTHING
+        """
+    )
+    connection.execute(
+        """
+        INSERT INTO chat_activity (tg_id)
+        SELECT tg_id FROM chats WHERE tg_id < 0
+        ON CONFLICT(tg_id) DO NOTHING
+        """
+    )
 
     for category, objects in (
         ("roof", ROOFS),

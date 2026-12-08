@@ -23,7 +23,7 @@ def _read_admin_ids() -> tuple[int, ...]:
     return tuple(dict.fromkeys(admin_ids))
 
 
-BOT_VERSION = "1.0"
+BOT_VERSION = "1.0a"
 ADMIN_IDS = _read_admin_ids()
 PAYMENT_SUPPORT_ID = ADMIN_IDS[0] if ADMIN_IDS else None
 COOLDOWN = 3600
@@ -33,6 +33,12 @@ CHANNEL_ID = -1003041436132
 CHANNEL_URL = "https://t.me/rooferskiybotchannel"
 CHANNEL_NAME = "Канал разработчика"
 
+COLLECTIONS = {
+    "roof": "🏙 Крыши",
+    "ride": "🚆 Поезда",
+    "stalk": "🏚 Заброшенные объекты",
+    "dig": "🔦 Подземные объекты",
+}
 
 ACTIONS = {
     "roof": (

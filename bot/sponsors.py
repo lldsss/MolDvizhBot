@@ -2,11 +2,14 @@
 
 import re
 from html import escape
+from secrets import token_hex
 
+from aiogram.enums import ChatType
+from aiogram.exceptions import TelegramAPIError
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import Message
+from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards as kb
 from bot.config import CHANNEL_ID
@@ -15,6 +18,8 @@ from database import sponsors as records
 PAGE_SIZE = 8
 CHANNEL_LINK = re.compile(r"https://t\.me/(?:[A-Za-z0-9_]+|\+[A-Za-z0-9_-]+"
                           r"|joinchat/[A-Za-z0-9_-]+)")
+PUBLIC_CHANNEL = re.compile(r"(?:@|https://t\.me/(?:s/)?)([A-Za-z0-9_]{1,32})",
+                            re.IGNORECASE)
 
 
 class SponsorPanel(CallbackData, prefix="sponsors"):
@@ -23,7 +28,20 @@ class SponsorPanel(CallbackData, prefix="sponsors"):
 
 
 class SponsorEdit(StatesGroup):
-    channel = State()
+    public = State()
+    channel_id = State()
+    link = State()
+    title = State()
+    confirm = State()
+
+
+SPONSORS = ("‹ К каналам", SponsorPanel(action="list").pack())
+SPONSOR_BACK = kb.menu([SPONSORS])
+CHOOSE_METHOD = kb.menu(
+    [("По @username или ссылке", SponsorPanel(action="public").pack())],
+    [("По ID канала", SponsorPanel(action="id").pack())],
+    [SPONSORS],
+)
 
 
 async def show(message: Message, page: int = 0) -> None:
@@ -37,7 +55,7 @@ async def show(message: Message, page: int = 0) -> None:
         data = SponsorPanel(action="remove", value=channel_id).pack()
         rows.append([(f"Удалить «{name}»", data)])
     if not channels:
-        lines.append("Список спонсоров пуст.")
+        lines.append("Список спонсоров пуст")
     nav = []
     if page:
         previous = SponsorPanel(action="list", value=page - 1).pack()
@@ -53,38 +71,103 @@ async def show(message: Message, page: int = 0) -> None:
                          parse_mode="HTML", disable_web_page_preview=True)
 
 
-async def begin(message: Message, state: FSMContext) -> None:
-    await state.set_state(SponsorEdit.channel)
-    await message.answer(
-        "Пришлите ID, ссылку и название канала одной строкой.\n\n"
-        "<code>-1001234567890 https://t.me/example Канал спонсора</code>",
-        parse_mode="HTML", reply_markup=kb.admin_cancel,
+async def begin(message: Message) -> None:
+    await message.answer("Как добавить канал спонсора?", reply_markup=CHOOSE_METHOD)
+
+
+async def choose_method(message: Message, state: FSMContext, action: str) -> None:
+    if action == "public":
+        await state.set_state(SponsorEdit.public)
+        prompt = "Пришлите @username или публичную ссылку канала"
+    else:
+        await state.set_state(SponsorEdit.channel_id)
+        prompt = "Пришлите ID канала, например <code>-1001234567890</code>"
+    await message.answer(prompt, parse_mode="HTML", reply_markup=CHOOSE_METHOD)
+
+
+def valid_id(chat_id: int) -> bool:
+    return -(2**52) < chat_id < -100 and chat_id != CHANNEL_ID
+
+
+async def enter_public(message: Message, state: FSMContext) -> None:
+    match = PUBLIC_CHANNEL.fullmatch((message.text or "").strip().rstrip("/"))
+    if not match:
+        await message.answer("Пришлите @username или публичную ссылку вида https://t.me/example",
+                             reply_markup=CHOOSE_METHOD)
+        return
+    username = match[1]
+    try:
+        channel = await message.bot.get_chat(f"@{username}")
+    except TelegramAPIError:
+        await message.answer("Канал недоступен. Проверьте ссылку и права бота",
+                             reply_markup=CHOOSE_METHOD)
+        return
+    if channel.type != ChatType.CHANNEL or not valid_id(channel.id):
+        await message.answer("Укажите канал спонсора", reply_markup=CHOOSE_METHOD)
+        return
+    title = " ".join((channel.title or "").split())[:55] or username
+    await preview(
+        message, state, channel.id, title,
+        f"https://t.me/{channel.username or username}",
     )
 
 
-async def enter_channel(message: Message, state: FSMContext) -> None:
-    try:
-        raw_id, url, name = (message.text or "").split(maxsplit=2)
-        chat_id = int(raw_id)
-        name = name.strip()
-        if (
-            not re.fullmatch(r"-100[0-9]+", raw_id)
-            or not -(2**52) < chat_id < -100
-            or chat_id == CHANNEL_ID
-            or not 1 <= len(name) <= 55
-            or not name.isprintable()
-            or len(url) > 256
-            or not CHANNEL_LINK.fullmatch(url)
-        ):
-            raise ValueError
-    except ValueError:
-        await message.answer(
-            "Нужны числовой ID канала спонсора, ссылка https://t.me/… "
-            "и название до 55 символов.",
-            reply_markup=kb.admin_cancel,
-        )
+async def enter_id(message: Message, state: FSMContext) -> None:
+    value = (message.text or "").strip()
+    if not re.fullmatch(r"-100[0-9]{1,14}", value) or not valid_id(int(value)):
+        await message.answer("Проверьте числовой ID канала спонсора",
+                             reply_markup=CHOOSE_METHOD)
         return
-    await records.save_channel(chat_id, name, url)
+    await state.update_data(chat_id=int(value))
+    await state.set_state(SponsorEdit.link)
+    await message.answer("Пришлите ссылку на канал или приглашение вида https://t.me/+…",
+                         reply_markup=SPONSOR_BACK)
+
+
+async def enter_link(message: Message, state: FSMContext) -> None:
+    url = (message.text or "").strip()
+    if len(url) > 256 or not CHANNEL_LINK.fullmatch(url):
+        await message.answer("Пришлите ссылку в формате https://t.me/…",
+                             reply_markup=SPONSOR_BACK)
+        return
+    await state.update_data(url=url)
+    await state.set_state(SponsorEdit.title)
+    await message.answer("Введите название для кнопки подписки, до 55 символов",
+                         reply_markup=SPONSOR_BACK)
+
+
+async def enter_title(message: Message, state: FSMContext) -> None:
+    name = (message.text or "").strip()
+    if not 1 <= len(name) <= 55 or not name.isprintable():
+        await message.answer("Название должно занимать одну строку, до 55 символов",
+                             reply_markup=SPONSOR_BACK)
+        return
+    data = await state.get_data()
+    await preview(message, state, data["chat_id"], name, data["url"])
+
+
+async def preview(message: Message, state: FSMContext, chat_id: int,
+                  name: str, url: str) -> None:
+    token = "sponsor_save_" + token_hex(8)
+    await state.set_data({"chat_id": chat_id, "name": name, "url": url,
+                          "token": token})
+    await state.set_state(SponsorEdit.confirm)
+    await message.answer(
+        f'<b>Канал спонсора</b>\n<a href="{escape(url)}">{escape(name)}</a>\n'
+        f'ID: <code>{chat_id}</code>\n\nПодтвердите добавление канала',
+        parse_mode="HTML", disable_web_page_preview=True,
+        reply_markup=kb.menu([("Сохранить канал", token)], [SPONSORS]),
+    )
+
+
+async def confirm(callback: CallbackQuery, state: FSMContext) -> None:
+    data = await state.get_data()
+    if (await state.get_state() != SponsorEdit.confirm.state
+            or callback.data != data.get("token")):
+        await callback.answer("Это подтверждение устарело", show_alert=True)
+        return
+    await records.save_channel(data["chat_id"], data["name"], data["url"])
     await state.clear()
-    await message.answer("✅ Канал сохранён.")
-    await show(message)
+    await callback.answer("Канал сохранён", show_alert=True)
+    if isinstance(callback.message, Message):
+        await show(callback.message)

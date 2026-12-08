@@ -1,5 +1,7 @@
 """Игровые объекты. Границы уровней включительные, prim задан в процентах."""
 
+from telegram_catalog.rooferskiy import ROOFERSKIY_ROOFS
+
 BEGOVOY_PHOTO = "photos/dom_na_begovoy.jpg"
 BELART_PHOTO = (
     "https://cdn.spbguru.ru/uploads/news/"
@@ -559,6 +561,8 @@ ROOFS = [
         ),
     },
 ]
+
+ROOFS += ROOFERSKIY_ROOFS
 
 TRAINS = [
     {

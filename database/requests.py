@@ -9,8 +9,10 @@ from bot.config import COOLDOWN, LEVEL_CD, LEVEL_PRIM
 from bot.items import SHOP_ITEMS
 from database.base import OBJECT_TABLES, transaction
 from database.purchases import active_items
+from telegram_catalog.rooferskiy import ROOFERSKIY_ROOFS
 
 MAX_INPUT_NUMBER = 2**31 - 1
+IMPORTED_ROOF_NAMES = frozenset(roof["name"] for roof in ROOFERSKIY_ROOFS)
 SCORE_NAMES = {
     "roof": "руфинг",
     "ride": "зцпч",
@@ -126,7 +128,7 @@ def set_event_parameters(connection, parameter: str, value: str | int) -> None:
                 "SELECT MAX(level) FROM levels"
             ).fetchone()[0]
         if type(value) is not int or not 0 <= value <= maximum:
-            raise ValueError(f"Допустимые значения: от 0 до {maximum}.")
+            raise ValueError(f"Допустимые значения: от 0 до {maximum}")
     else:
         raise ValueError("Неизвестный параметр ивента")
 
@@ -157,7 +159,12 @@ def play_action(
     """Return seconds to wait, the awarded object, or None if unavailable."""
     table = OBJECT_TABLES[action]
     user = connection.execute(
-        "SELECT level, last_laz_time FROM users WHERE tg_id = ?", (tg_id,)
+        """
+        SELECT u.level, u.last_laz_time, u.object_status, l.object AS target
+        FROM users u LEFT JOIN levels l ON l.level = u.level + 1
+        WHERE u.tg_id = ?
+        """,
+        (tg_id,),
     ).fetchone()
     if user is None:
         return None
@@ -184,20 +191,24 @@ def play_action(
         ).fetchone()[0]
         effective_level = max(level, min(level + event["level"], highest))
     boosted_level = effective_level + sum(item.level for item in items)
+    limit = -1 if action == "roof" else 1
     for selection in dict.fromkeys((boosted_level, effective_level)):
-        obj = connection.execute(
+        eligible = connection.execute(
             f"""
             SELECT name, prim, xp, photo FROM {table}
             WHERE name != '' AND (
                 ? BETWEEN min_level AND last_level
-                OR (? BETWEEN min_level AND last_level AND name = (
-                    SELECT object FROM levels WHERE level = ?
-                ))
+                OR (? BETWEEN min_level AND last_level AND name = ?)
             )
-            ORDER BY RANDOM() LIMIT 1
+            ORDER BY RANDOM() LIMIT ?
             """,
-            (selection, level, level + 1),
-        ).fetchone()
+            (selection, level, user["target"], limit),
+        )
+        if action == "roof":
+            target = user["target"] if not user["object_status"] else None
+            obj = _select_roof(eligible, target)
+        else:
+            obj = eligible.fetchone()
         if obj:
             break
     if obj is None:
@@ -231,6 +242,22 @@ def play_action(
         "prim": failed,
         "xp": xp,
     }
+
+
+def _select_roof(eligible, target):
+    """Keep the original chance of getting the required roof for a level."""
+    original = imported = None
+    for roof in eligible:
+        if roof["name"] in IMPORTED_ROOF_NAMES and roof["name"] != target:
+            if imported is None:
+                imported = roof
+        elif original is None:
+            original = roof
+        if original is not None and imported is not None:
+            break
+    if original is not None and imported is not None and original["name"] != target:
+        return choice((original, imported))
+    return original if original is not None else imported
 
 
 def _level_progress(connection, tg_id):
@@ -315,9 +342,12 @@ def add_promo(connection, code: str, xp: int, activations: int) -> str:
     )
     if not result.rowcount:
         return "Такой промокод уже существует"
+    safe_code = escape(code)
     return (
-        f"Добавлен код <b>{escape(code)}</b>\nАктиваций: {activations}"
-        f"\nДаёт очков: {xp}"
+        f"🎟 Добавлен код <b>{safe_code}</b>\n"
+        f"👥 Активаций: {activations}\n"
+        f"🎯 Даёт очков: {xp}\n\n"
+        f"👉 Чтобы активировать, напиши <code>/promo {safe_code}</code>"
     )
 
 
@@ -430,11 +460,22 @@ def get_object(connection, category, name):
     return _object(connection, category, name)
 
 
+@transaction()
+def browse_objects(connection, category, page, page_size):
+    table = OBJECT_TABLES[category]
+    query = f"SELECT name FROM {table} WHERE name != '' ORDER BY name LIMIT ? OFFSET ?"
+    return [
+        row["name"] for row in connection.execute(
+            query, (page_size + 1, page * page_size)
+        )
+    ]
+
+
 @transaction(write=True)
 def save_object(connection, category, draft, previous):
     table = OBJECT_TABLES[category]
     if _object(connection, category, draft["name"]) != previous:
-        raise ValueError("Карточка изменилась. Откройте редактор заново.")
+        raise ValueError("Карточка изменилась. Откройте редактор заново")
     blocked = connection.execute(
         """
         SELECT level FROM levels WHERE object = ?
@@ -445,7 +486,7 @@ def save_object(connection, category, draft, previous):
     if blocked:
         raise ValueError(
             f"Объект нужен для уровня {blocked[0]}. "
-            "Проверьте диапазон уровней."
+            "Проверьте диапазон уровней"
         )
     connection.execute(
         f"""
@@ -471,4 +512,4 @@ def save_object(connection, category, draft, previous):
             (previous["min_level"], previous["last_level"]),
         ).fetchone()
         if gap:
-            raise ValueError(f"На уровне {gap[0]} нужен хотя бы один объект.")
+            raise ValueError(f"На уровне {gap[0]} нужен хотя бы один объект")

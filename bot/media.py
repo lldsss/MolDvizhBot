@@ -16,9 +16,9 @@ from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector
 from aiohttp.resolver import ThreadedResolver
 from PIL import Image, ImageOps
 
+from bot.config import BOT_VERSION
 from telegram_catalog.objects import (
     ABANDONMENTS,
-    BEGOVOY_PHOTO,
     ROOFS,
     SHELTERS,
     TRAINS,
@@ -41,14 +41,6 @@ PHOTO_SLOTS = asyncio.Semaphore(2)
 MAX_SOURCE_BYTES = 5_000_000
 MAX_SOURCE_PIXELS = 20_000_000
 IMAGE_TLS = ssl.create_default_context(cafile=certifi.where())
-PHOTO_CREDITS = {
-    BEGOVOY_PHOTO: (
-        '\n\n📷 <a href="https://commons.wikimedia.org/wiki/'
-        'File:Moscow,_closeup_of_the_Dom_na_Begovoy_building_(19187645991).jpg">'
-        'Gennady Grachev</a>, '
-        '<a href="https://creativecommons.org/licenses/by/2.0/">CC BY 2.0</a>'
-    ),
-}
 
 
 class PublicPhotoResolver(ThreadedResolver):
@@ -91,7 +83,7 @@ async def download_catalog_photo(url: str) -> BufferedInputFile | None:
             async with ClientSession(
                 connector=connector,
                 timeout=ClientTimeout(total=8, sock_connect=3),
-                headers={"User-Agent": "MolDvizhBot/1.0 (catalog photos)"},
+                headers={"User-Agent": f"MolDvizhBot/{BOT_VERSION} (catalog photos)"},
             ) as session:
                 async with session.get(url, allow_redirects=False) as response:
                     if response.status != 200:

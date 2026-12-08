@@ -28,6 +28,7 @@ from aiogram.types import (
 
 from bot import keyboards as kb
 from bot import object_editor, promo_editor, shop, sponsors
+from bot.activity import TrackActivity
 from bot.config import (
     ACTIONS,
     ADMIN_IDS,
@@ -35,19 +36,25 @@ from bot.config import (
     CHANNEL_ID,
     CHANNEL_NAME,
     CHANNEL_URL,
+    COLLECTIONS,
 )
-from bot.media import PHOTO_CREDITS, resolve_catalog_photo
+from bot.media import resolve_catalog_photo
+from database import activity
 from database import requests as rq
 from database import sponsors as sponsor_records
 
 router = Router()
+tracker = TrackActivity()
+router.message.middleware(tracker)
+router.callback_query.middleware(tracker)
+router.pre_checkout_query.middleware(tracker)
 logger = logging.getLogger(__name__)
 VERSION_MESSAGE = f"Версия бота: {BOT_VERSION}"
 
 EVENT_PROMPTS = {
     "name": "Укажи название ивента",
     "description": "Укажи описание ивента",
-    "cd": "На сколько секунд сократить перерыв между ходами?",
+    "cd": "На сколько секунд сократить перерыв между вылазками?",
     "prim": "На сколько процентных пунктов снизить риск неудачи?",
     "level": "Укажи повышение уровня",
 }
@@ -61,12 +68,6 @@ RANKINGS = {
     "ride": "🚆 Топ-3 по поездам",
     "stalk": "🏚 Топ-3 по заброшенным объектам",
     "dig": "🔦 Топ-3 по подземным объектам",
-}
-COLLECTIONS = {
-    "roof": "🏙 Крыши",
-    "ride": "🚆 Поезда",
-    "stalk": "🏚 Заброшенные объекты",
-    "dig": "🔦 Подземные объекты",
 }
 MAX_COLLECTION_PAGE = 10**8
 
@@ -101,8 +102,8 @@ async def check_player_access(
         message.chat.type == ChatType.PRIVATE and player.id in ADMIN_IDS
     ):
         await message.answer(
-            "🚫 Я работаю только в группах. Добавь меня в группу "
-            "и подпишись на канал разработчика.",
+            "🚫 Я работаю только в группах\n"
+            "Добавь меня в группу и подпишись на канал разработчика",
             reply_markup=kb.add_group,
         )
         return False
@@ -130,7 +131,7 @@ async def check_player_access(
             missing.append([InlineKeyboardButton(text=name, url=url)])
     if missing:
         await message.reply(
-            "📢 Подпишись на указанные каналы и повтори команду.",
+            "📢 Подпишись на указанные каналы и повтори команду",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=missing[:12]),
         )
         return False
@@ -195,19 +196,20 @@ async def command_start(message: Message, command: CommandObject) -> None:
         return
     await message.reply(
         f"<b>👋 Привет, {escape(player.full_name)}!</b>\n"
-        "Выбери направление для первого хода. Таймер у них общий.\n\n"
+        "Выбери направление для первой вылазки\n"
+        "Таймер для всех направлений общий\n\n"
         "🏙 /roof — крыши\n"
         "🚆 /ride — поезда\n"
         "🏚 /stalk — заброшенные объекты\n"
         "🔦 /dig — подземелья\n\n"
         "<b>🧭 Дневник игрока</b>\n"
         "👤 /me — профиль\n"
-        "📖 /collection — находки\n"
+        "📖 /collection — объекты\n"
         "⭐ /level — до повышения\n"
         "🏆 /top — рейтинги\n"
         "🎟 /promo — ввести промокод\n"
         "🛍 /buy — магазин усилений\n\n"
-        "📢 Для игры подпишись на обязательные каналы.",
+        "📢 Для игры подпишись на обязательные каналы",
         parse_mode="HTML",
         reply_markup=kb.channels,
     )
@@ -218,7 +220,7 @@ async def go(message: Message, command: CommandObject) -> None:
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         if message.chat.type == ChatType.PRIVATE:
             await message.answer(
-                "Сделай ход в групповом чате.",
+                "Отправляйся на вылазку в групповом чате",
                 reply_markup=kb.add_group,
             )
         return
@@ -230,13 +232,13 @@ async def go(message: Message, command: CommandObject) -> None:
     if isinstance(result, int):
         minutes, seconds = divmod(result, 60)
         await message.reply(
-            f"<b>⏳ Перерыв между ходами</b>\n"
-            f"Следующий ход через <b>{minutes} мин {seconds} с</b>.",
+            f"<b>⏳ Перерыв между вылазками</b>\n"
+            f"Следующая вылазка через <b>{minutes} мин {seconds} с</b>",
             parse_mode="HTML",
         )
         return
     if result is None:
-        await message.reply("Для твоего уровня сейчас нет доступных объектов.")
+        await message.reply("Для твоего уровня сейчас нет доступных объектов")
         return
 
     name = escape(result["name"])
@@ -244,23 +246,23 @@ async def go(message: Message, command: CommandObject) -> None:
     infinitive, past_tense, failures = ACTIONS[action]
     if result["prim"]:
         caption = (
-            f"<b>⚠️ Неудачный ход</b>\nТы хотел {infinitive} {name}, "
-            f"{choice(failures)}.\n\n"
+            f"<b>⚠️ Неудачная вылазка</b>\nТы хотел {infinitive} {name}, "
+            f"{choice(failures)}\n\n"
             f"<b>{points}</b>"
         )
     else:
-        caption = f"<b>🎉 Удачный ход</b>\nТы {past_tense} {name}.\n\n"
+        caption = f"<b>🎉 Удачная вылазка</b>\nТы {past_tense} {name}\n\n"
         caption += f"<b>+{points}</b>"
     if result["new"]:
         counts = await rq.collection_counts(player.id)
         found, total = counts[action]
-        caption += f"\n✨ Новая находка! {found}/{total}\n📖 /collection"
+        caption += f"\n✨ Новый объект в коллекции! {found}/{total}\n📖 /collection"
     picture = await resolve_catalog_photo(result["photo"])
     if picture:
         try:
             await message.reply_photo(
                 picture,
-                caption=caption + PHOTO_CREDITS.get(result["photo"], ""),
+                caption=caption,
                 parse_mode="HTML",
             )
             return
@@ -290,7 +292,7 @@ async def command_me(message: Message) -> None:
         lines.append(f"{label} — {stats[f'xp_{action}']}")
     lines.extend([
         "",
-        f"📖 /collection — находки <b>{found}/{total}</b>",
+        f"📖 /collection — объекты <b>{found}/{total}</b>",
         "⬆️ /level — до следующего уровня",
     ])
     await message.reply("\n".join(lines), parse_mode="HTML")
@@ -306,15 +308,15 @@ async def collection_view(
             found, total = counts[key]
             data = CollectionPage(category=key, page=1).pack()
             buttons.append([(f"{label} ({found}/{total})", data)])
-        return "<b>📖 Коллекция находок</b>", kb.menu(*buttons)
+        return "<b>📖 Коллекция объектов</b>", kb.menu(*buttons)
 
     rows = await rq.collection_page(player_id, category, page)
     lines = [f"<b>{COLLECTIONS[category]}</b>", f"📄 страница {page}", ""]
     for row in rows[:15]:
-        mark = "✅" if row["found"] else "⬜"
+        mark = "✅" if row["found"] else "❌"
         lines.append(f"{mark} {escape(row['name'][:120])}")
     if not rows:
-        lines.append("На этой странице объектов нет.")
+        lines.append("На этой странице объектов нет")
 
     navigation = []
     if page > 1:
@@ -344,8 +346,8 @@ async def collection(message: Message, command: CommandObject) -> None:
         ):
             raise ValueError
     except ValueError:
-        await message.reply("Пример: /collection roof 1. Категории: "
-                            "roof, ride, stalk, dig.")
+        await message.reply("Пример: /collection roof 1\nКатегории: "
+                            "roof, ride, stalk, dig")
         return
     text, keyboard = await collection_view(player.id, category, page)
     await message.reply(text, reply_markup=keyboard, parse_mode="HTML")
@@ -383,8 +385,8 @@ async def browse_collection(
 
 
 ADMIN_GREETING = (
-    "<b>⚙ Панель администратора</b>\nВыберите раздел. "
-    "В группе вводите значения ответом на сообщение бота."
+    "<b>⚙ Панель администратора</b>\nВыберите раздел\n"
+    "В группе вводите значения ответом на сообщение бота"
 )
 
 
@@ -401,7 +403,7 @@ async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Только для администратора", show_alert=True)
         return
     if not isinstance(callback.message, Message):
-        await callback.answer("Откройте /admin ещё раз.", show_alert=True)
+        await callback.answer("Откройте /admin ещё раз", show_alert=True)
         return
     await state.clear()
     await callback.answer()
@@ -414,6 +416,30 @@ async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.message.edit_text("<b>🎟 Промокоды</b>",
                                          parse_mode="HTML",
                                          reply_markup=kb.promo_panel)
+
+
+@router.callback_query(F.data == "admin_summary")
+async def admin_summary(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    if not isinstance(callback.message, Message):
+        await callback.answer("Откройте /admin ещё раз", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    stats = await activity.summary()
+    users, chats = stats["users"], stats["chats"]
+    await callback.message.edit_text(
+        "<b>📊 Сводка</b>\nАктивность и новые за последние 24 часа\n\n"
+        "<b>👤 Пользователи</b>\n"
+        f"Всего: {users['total']}\nАктивных: {users['active']}\n"
+        f"Новых: {users['new']}\n\n"
+        "<b>👥 Групповые чаты</b>\n"
+        f"Всего: {chats['total']}\nАктивных: {chats['active']}\n"
+        f"Новых: {chats['new']}",
+        parse_mode="HTML", reply_markup=kb.menu([kb.HOME]),
+    )
 
 
 @router.callback_query(F.data.startswith("promo_"))
@@ -434,17 +460,27 @@ async def sponsor_panel(
         return
     message = callback.message
     if not isinstance(message, Message):
-        await callback.answer("Открой /admin ещё раз.", show_alert=True)
+        await callback.answer("Открой /admin ещё раз", show_alert=True)
         return
     await callback.answer()
     await state.clear()
     if callback_data.action == "add":
-        await sponsors.begin(message, state)
+        await sponsors.begin(message)
+    elif callback_data.action in ("public", "id"):
+        await sponsors.choose_method(message, state, callback_data.action)
     elif callback_data.action == "remove":
         await sponsor_records.delete_channel(callback_data.value)
         await sponsors.show(message)
     elif callback_data.action == "list":
         await sponsors.show(message, callback_data.value)
+
+
+@router.callback_query(F.data.startswith("sponsor_save_"))
+async def save_sponsor(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await sponsors.confirm(callback, state)
 
 
 @router.callback_query(F.data == "admin_version")
@@ -463,7 +499,7 @@ async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
     message = callback.message
     if not isinstance(message, Message):
         await callback.answer(
-            "Открой /admin и выбери «События».", show_alert=True
+            "Открой /admin и выбери «События»", show_alert=True
         )
         return
 
@@ -530,9 +566,9 @@ async def command_level(message: Message) -> None:
     if all(status.values()):
         await message.reply(
             f"<b>{heading}</b>\n✅ Всё готово к повышению\n\n"
-            "<i>При повышении уровня обнуляются очки и цель уровня. "
-            "Коллекция сохранится. Перерыв между ходами станет короче, "
-            "риск неудачи снизится.</i>",
+            "<i>При повышении уровня обнуляются очки и цель уровня\n"
+            "Коллекция сохранится\n"
+            "Перерыв между вылазками станет короче, риск неудачи снизится</i>",
             reply_markup=kb.level_up,
             parse_mode="HTML",
         )
@@ -570,7 +606,7 @@ async def level_up(callback: CallbackQuery) -> None:
         return
     level = await rq.level_up(player.id)
     if level is None:
-        await message.reply("Сейчас повышение недоступно. Проверь /level.")
+        await message.reply("Сейчас повышение недоступно. Проверь /level")
         return
     await message.edit_text(
         f"<b>✅ Твой уровень повышен!</b>\nНовый уровень: {level}",
@@ -611,12 +647,12 @@ async def top_view(
 ) -> tuple[str, InlineKeyboardMarkup | None]:
     if selection.ranking == "chat":
         entries = await rq.get_chat_top(message.chat.id)
-        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за ходы и промокоды", ""]
+        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за вылазки и промокоды", ""]
         for place, entry in enumerate(entries, 1):
             name = escape(entry["name"][:129])
             lines.append(f"{place}. {name} — {format_xp_word(entry['xp'])}")
         if not entries:
-            lines.append("Пока нет результатов. Сделай первый ход!")
+            lines.append("Пока нет результатов\nОтправляйся на первую вылазку!")
         return "\n".join(lines), kb.menu(
             [("‹ Общий топ", TopPage(ranking="global").pack())]
         )
@@ -645,7 +681,7 @@ async def command_top(message: Message, command: CommandObject) -> None:
     ranking = "global"
     if (command.args or "").strip().lower() == "chat":
         if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-            await message.reply("Открой /top в группе и нажми «Топ чата».")
+            await message.reply("Открой /top в группе и нажми «Топ чата»")
             return
         ranking = "chat"
     text, keyboard = await top_view(message, TopPage(ranking=ranking))
@@ -663,7 +699,7 @@ async def browse_top(callback: CallbackQuery, callback_data: TopPage) -> None:
             ChatType.GROUP, ChatType.SUPERGROUP
         ))
     ):
-        await callback.answer("Открой /top ещё раз.", show_alert=True)
+        await callback.answer("Открой /top ещё раз", show_alert=True)
         return
     await callback.answer()
     if not await check_player_access(message, callback.from_user):
@@ -701,7 +737,18 @@ async def open_objects(callback: CallbackQuery, state: FSMContext) -> None:
         return
     await callback.answer()
     if isinstance(callback.message, Message):
-        await object_editor.begin(callback.message, state)
+        await object_editor.show_categories(callback.message, state)
+
+
+@router.callback_query(object_editor.ObjectPanel.filter())
+async def object_panel(
+    callback: CallbackQuery, callback_data: object_editor.ObjectPanel,
+    state: FSMContext,
+) -> None:
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await object_editor.handle_button(callback, callback_data, state)
 
 
 @router.callback_query(F.data.startswith("save_object_"))
@@ -719,20 +766,20 @@ router.message.register(shop.successful_payment, F.successful_payment)
 router.message.register(shop.refunded_payment, F.refunded_payment)
 router.callback_query.register(shop.shop_button, shop.ShopAction.filter())
 router.pre_checkout_query.register(shop.pre_checkout)
-router.message.register(sponsors.enter_channel, sponsors.SponsorEdit.channel,
-                        is_admin)
+router.message.register(sponsors.enter_public, sponsors.SponsorEdit.public, is_admin)
+router.message.register(sponsors.enter_id, sponsors.SponsorEdit.channel_id, is_admin)
+router.message.register(sponsors.enter_link, sponsors.SponsorEdit.link, is_admin)
+router.message.register(sponsors.enter_title, sponsors.SponsorEdit.title, is_admin)
 router.message.register(promo_editor.enter_code, promo_editor.Promo.code,
                         is_admin)
 router.message.register(promo_editor.enter_number,
                         promo_editor.Promo.activations, is_admin)
 router.message.register(promo_editor.enter_number, promo_editor.Promo.xp,
                         is_admin)
-router.message.register(object_editor.identity, object_editor.Editor.identity,
-                        is_admin)
-router.message.register(object_editor.parameters,
+router.message.register(object_editor.enter_name, object_editor.Editor.name, is_admin)
+router.message.register(object_editor.enter_parameters,
                         object_editor.Editor.parameters, is_admin)
-router.message.register(object_editor.photo, object_editor.Editor.photo,
-                        is_admin)
+router.message.register(object_editor.enter_photo, object_editor.Editor.photo, is_admin)
 
 
 @router.message(Form.event_parameter)
@@ -742,7 +789,7 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
     parameter = (await state.get_data()).get("parameter")
     if parameter not in EVENT_PROMPTS:
         await state.clear()
-        await message.reply("Открой /admin и выбери «События».")
+        await message.reply("Открой /admin и выбери «События»")
         return
     if not message.text:
         await message.reply(EVENT_PROMPTS[parameter],
@@ -753,7 +800,7 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
         try:
             value = int(value)
         except ValueError:
-            await message.reply("Введите целое число.",
+            await message.reply("Введите целое число",
                                 reply_markup=kb.admin_cancel)
             return
     try:
@@ -762,5 +809,5 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
         await message.reply(str(error), reply_markup=kb.admin_cancel)
         return
     await state.clear()
-    await message.reply("✓ Настройки события сохранены.",
+    await message.reply("✓ Настройки события сохранены",
                         reply_markup=kb.event_parameters)
