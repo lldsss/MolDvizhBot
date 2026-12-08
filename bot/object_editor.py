@@ -13,6 +13,7 @@ from aiogram.types import (
     Message,
 )
 
+from bot import keyboards as kb
 from bot.media import telegram_photo
 from database import requests as rq
 from database.base import OBJECT_TABLES
@@ -31,7 +32,8 @@ async def begin(message: Message, state: FSMContext) -> None:
     await message.answer(
         "Введите категорию и название, например: roof Дом со шпилем.\n"
         "Категории: roof, ride, stalk, dig. Для изменения существующей "
-        "карточки укажите её точное название. Выход — /cancel."
+        "карточки укажите её точное название. Выход — /cancel.",
+        reply_markup=kb.menu([kb.HOME]),
     )
 
 

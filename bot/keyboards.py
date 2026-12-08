@@ -22,6 +22,29 @@ add_group = InlineKeyboardMarkup(
     ]
 )
 
+
+def menu(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(text=text, callback_data=data)
+         for text, data in row]
+        for row in rows
+    ])
+
+
+HOME = ("‹ В админ-панель", "admin_home")
+PROMOS = ("‹ К промокодам", "admin_promos")
+admin_panel = menu(
+    [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
+    [("Редактор объектов", "admin_objects"), ("Версия", "admin_version")],
+)
+promo_panel = menu(
+    [("Создать промокод", "promo_new")],
+    [("Удалить все промокоды", "promo_delete")],
+    [HOME],
+)
+promo_back = menu([PROMOS])
+
+
 event_parameters = InlineKeyboardMarkup(
     inline_keyboard=[
         [
@@ -54,6 +77,7 @@ event_parameters = InlineKeyboardMarkup(
                 text="Версия бота", callback_data="admin_version"
             ),
         ],
+        [InlineKeyboardButton(text=HOME[0], callback_data=HOME[1])],
     ]
 )
 

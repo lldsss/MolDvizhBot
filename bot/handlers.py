@@ -19,7 +19,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, ChatMemberRestricted, Message, User
 
 from bot import keyboards as kb
-from bot import object_editor
+from bot import object_editor, promo_editor
 from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID, WHITELIST
 from bot.media import telegram_photo
 from database import requests as rq
@@ -287,6 +287,46 @@ async def collection(message: Message, command: CommandObject) -> None:
     await message.reply("\n".join(lines))
 
 
+ADMIN_GREETING = (
+    "<b>⚙ Панель администратора</b>\nВыберите раздел. "
+    "В группе вводите значения ответом на сообщение бота."
+)
+
+
+@router.message(Command("admin"), is_admin)
+async def command_admin(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.answer(ADMIN_GREETING, reply_markup=kb.admin_panel,
+                         parse_mode="HTML")
+
+
+@router.callback_query(F.data.in_({"admin_home", "admin_promos"}))
+async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    if not isinstance(callback.message, Message):
+        await callback.answer("Откройте /admin ещё раз.", show_alert=True)
+        return
+    await state.clear()
+    await callback.answer()
+    if callback.data == "admin_home":
+        await callback.message.edit_text(ADMIN_GREETING, parse_mode="HTML",
+                                         reply_markup=kb.admin_panel)
+    else:
+        await callback.message.edit_text("<b>🎟 Промокоды</b>",
+                                         parse_mode="HTML",
+                                         reply_markup=kb.promo_panel)
+
+
+@router.callback_query(F.data.startswith("promo_"))
+async def promo_button(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await promo_editor.handle_button(callback, state)
+
+
 @router.message(Command("event"))
 async def configure_event(message: Message, state: FSMContext) -> None:
     if is_admin(message):
@@ -334,19 +374,22 @@ async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
             f"Снижение риска: {event['prim']}%\n"
             f"Повышение уровня: {event['level']}\n"
             f"Статус: {'запущен' if event['activated'] else 'остановлен'}",
-            parse_mode="HTML",
+            reply_markup=kb.event_parameters, parse_mode="HTML",
         )
     elif parameter == "reset":
         await rq.event_reset()
-        await message.reply("Настройки ивента сброшены")
+        await message.reply("Настройки ивента сброшены",
+                            reply_markup=kb.event_parameters)
     elif parameter in ("start", "stop"):
         active = parameter == "start"
         event = await rq.set_event_active(active)
         status = "запущен" if active else "остановлен"
         if event is None:
-            await message.reply(f"Ивент уже {status}")
+            await message.reply(f"Ивент уже {status}",
+                                reply_markup=kb.event_parameters)
             return
-        await message.reply(f"Ивент {event['name']} {status}", parse_mode=None)
+        await message.reply(f"Ивент {event['name']} {status}",
+                            reply_markup=kb.event_parameters, parse_mode=None)
         name = escape(event["name"])
         if active:
             text = f"<b>🎊 Ивент «{name}»!</b>\n{escape(event['description'])}"
@@ -359,7 +402,8 @@ async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
     else:
         await state.update_data(parameter=parameter)
         await state.set_state(Form.event_parameter)
-        await message.reply(EVENT_PROMPTS[parameter])
+        await message.reply(EVENT_PROMPTS[parameter],
+                            reply_markup=kb.menu([kb.HOME]))
 
 
 @router.message(Command("level"))
@@ -472,11 +516,16 @@ async def command_top(message: Message, command: CommandObject) -> None:
 
 
 @router.message(Command("add_promo"))
-async def command_add_promo(message: Message, command: CommandObject) -> None:
+async def command_add_promo(
+    message: Message, command: CommandObject, state: FSMContext
+) -> None:
     if not is_admin(message):
         return
+    if not command.args:
+        await promo_editor.begin(message, state)
+        return
     try:
-        code, activations, xp = (command.args or "").split()
+        code, activations, xp = command.args.split()
         result = await rq.add_promo(code.upper(), int(xp), int(activations))
     except ValueError:
         await message.reply(
@@ -505,9 +554,11 @@ async def command_promo(message: Message, command: CommandObject) -> None:
 
 
 @router.message(Command("delete_all_promo"))
-async def command_delete_all_promo(message: Message) -> None:
+async def command_delete_all_promo(
+    message: Message, state: FSMContext
+) -> None:
     if is_admin(message):
-        await message.reply(await rq.delete_all_promo())
+        await promo_editor.ask_delete(message, state)
 
 
 @router.callback_query(F.data == "admin_objects")
@@ -531,9 +582,15 @@ async def save_object(callback: CallbackQuery, state: FSMContext) -> None:
 @router.message(Command("cancel"), is_admin)
 async def cancel_editor(message: Message, state: FSMContext) -> None:
     await state.clear()
-    await message.reply("Диалог завершён.")
+    await message.reply("Диалог завершён.", reply_markup=kb.admin_panel)
 
 
+router.message.register(promo_editor.enter_code, promo_editor.Promo.code,
+                        is_admin)
+router.message.register(promo_editor.enter_number,
+                        promo_editor.Promo.activations, is_admin)
+router.message.register(promo_editor.enter_number, promo_editor.Promo.xp,
+                        is_admin)
 router.message.register(object_editor.begin, Command("object"), is_admin)
 router.message.register(object_editor.identity, object_editor.Editor.identity,
                         is_admin)
@@ -553,7 +610,8 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
         await message.reply("Открой /event ещё раз")
         return
     if not message.text:
-        await message.reply(EVENT_PROMPTS[parameter])
+        await message.reply(EVENT_PROMPTS[parameter],
+                            reply_markup=kb.menu([kb.HOME]))
         return
     value = message.text.strip()
     if parameter in ("cd", "prim", "level"):
@@ -568,4 +626,5 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
         await message.reply(str(error))
         return
     await state.clear()
-    await message.reply("✓ Настройки события сохранены.")
+    await message.reply("✓ Настройки события сохранены.",
+                        reply_markup=kb.event_parameters)

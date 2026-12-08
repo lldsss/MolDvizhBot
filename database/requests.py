@@ -281,11 +281,16 @@ def level_up(connection, tg_id: int) -> int | None:
     return progress["level"] + 1
 
 
-@transaction(write=True)
-def add_promo(connection, code: str, xp: int, activations: int) -> str:
+def normalize_promo_code(code: str) -> str:
     code = code.strip().upper()
     if not 1 <= len(code) <= 128 or any(char.isspace() for char in code):
         raise ValueError("Недопустимый промокод")
+    return code
+
+
+@transaction(write=True)
+def add_promo(connection, code: str, xp: int, activations: int) -> str:
+    code = normalize_promo_code(code)
     if not 1 <= activations <= MAX_INPUT_NUMBER or abs(xp) > MAX_INPUT_NUMBER:
         raise ValueError("Недопустимое число активаций или очков")
     result = connection.execute(

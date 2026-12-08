@@ -11,6 +11,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.exceptions import TelegramBadRequest
 from aiogram.methods import (
     AnswerCallbackQuery,
+    EditMessageText,
     GetChatMember,
     SendMessage,
     SendPhoto,
@@ -175,6 +176,58 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             await self.send_update(message=message)
             stats = await game.get_user_data(player)
             self.assertGreater(stats["last_laz_time"], 0)
+
+    async def test_admin_menu_and_promo_wizard(self):
+        self.assertEqual(await self.command("/admin"), [])
+        calls = await self.command("/admin", ADMIN, ADMIN)
+        reply = next(c for c in calls if isinstance(c, SendMessage))
+        menu = reply.reply_markup
+        buttons = {button.callback_data for row in menu.inline_keyboard
+                   for button in row}
+        self.assertEqual(buttons, {"admin_promos", "event_parameters",
+                                   "admin_objects", "admin_version"})
+        calls = await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
+        self.assertTrue(any(isinstance(c, EditMessageText) for c in calls))
+
+        await self.callback("promo_new", player=ADMIN, chat=ADMIN)
+        await self.command("два слова", ADMIN, ADMIN)
+        await self.command("SALE&GO", ADMIN, ADMIN)
+        await self.command("0", ADMIN, ADMIN)
+        await self.callback("promo_limit_10", player=ADMIN, chat=ADMIN)
+        calls = await self.callback("promo_xp_50", player=ADMIN, chat=ADMIN)
+        preview = next(c for c in calls if isinstance(c, SendMessage))
+        self.assertIn("SALE&amp;GO", preview.text)
+        self.assertIn("Активаций: 10", preview.text)
+        save = preview.reply_markup.inline_keyboard[0][0].callback_data
+        with patch.object(game, "add_promo", wraps=game.add_promo) as add:
+            await self.callback(save, player=PLAYER)
+            add.assert_not_awaited()
+            await self.callback(save, player=ADMIN, chat=ADMIN)
+            await self.callback(save, player=ADMIN, chat=ADMIN)
+            add.assert_awaited_once_with("SALE&GO", 50, 10)
+        await self.command("/promo SALE&GO")
+        self.assertEqual((await game.get_user_data(PLAYER))["xp_total"], 50)
+
+    async def test_promo_delete_requires_current_admin_confirmation(self):
+        await game.add_promo("KEEP", 5, 1)
+        calls = await self.command("/delete_all_promo", ADMIN, ADMIN)
+        prompt = next(c for c in calls if isinstance(c, SendMessage))
+        old = prompt.reply_markup.inline_keyboard[0][0].callback_data
+        await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
+        calls = await self.callback("promo_delete", player=ADMIN, chat=ADMIN)
+        prompt = next(c for c in calls if isinstance(c, SendMessage))
+        new = prompt.reply_markup.inline_keyboard[0][0].callback_data
+        with patch.object(game, "delete_all_promo",
+                          wraps=game.delete_all_promo) as delete:
+            await self.callback(new, player=PLAYER)
+            await self.callback(old, player=ADMIN, chat=ADMIN)
+            delete.assert_not_awaited()
+            await self.callback(new, player=ADMIN, chat=ADMIN)
+            await self.callback(new, player=ADMIN, chat=ADMIN)
+            delete.assert_awaited_once()
+        calls = await self.command("/promo KEEP")
+        self.assertTrue(any("не существует" in c.text for c in calls
+                            if isinstance(c, SendMessage)))
 
     async def test_event_and_promo_management_require_admin(self):
         await self.command("/add_promo BONUS 2 10", player=ADMIN)
