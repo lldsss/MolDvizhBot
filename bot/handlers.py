@@ -14,9 +14,16 @@ from aiogram.exceptions import (
     TelegramRetryAfter,
 )
 from aiogram.filters import Command, CommandObject, CommandStart
+from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, ChatMemberRestricted, Message, User
+from aiogram.types import (
+    CallbackQuery,
+    ChatMemberRestricted,
+    InlineKeyboardMarkup,
+    Message,
+    User,
+)
 
 from bot import keyboards as kb
 from bot import object_editor, promo_editor
@@ -50,10 +57,16 @@ COLLECTIONS = {
     "roof": "Крыши", "ride": "Поезда",
     "stalk": "Заброшенные объекты", "dig": "Подземные объекты",
 }
+MAX_COLLECTION_PAGE = 10**8
 
 
 class Form(StatesGroup):
     event_parameter = State()
+
+
+class CollectionPage(CallbackData, prefix="collection"):
+    category: str
+    page: int
 
 
 def is_admin(message: Message) -> bool:
@@ -250,41 +263,90 @@ async def command_me(message: Message) -> None:
     await message.reply("\n".join(lines), parse_mode="HTML")
 
 
+async def collection_view(
+    player_id: int, category: str = "", page: int = 1
+) -> tuple[str, InlineKeyboardMarkup]:
+    if not category:
+        counts = await rq.collection_counts(player_id)
+        buttons = []
+        for key, label in COLLECTIONS.items():
+            found, total = counts[key]
+            data = CollectionPage(category=key, page=1).pack()
+            buttons.append([(f"{label} · {found}/{total}", data)])
+        return "<b>📖 Коллекция находок</b>", kb.menu(*buttons)
+
+    rows = await rq.collection_page(player_id, category, page)
+    lines = [f"<b>{COLLECTIONS[category]}</b> · страница {page}", ""]
+    for row in rows[:15]:
+        mark = "✅" if row["found"] else "▫️"
+        lines.append(f"{mark} {escape(row['name'][:120])}")
+    if not rows:
+        lines.append("На этой странице объектов нет.")
+
+    navigation = []
+    if page > 1:
+        previous = CollectionPage(category=category, page=page - 1).pack()
+        navigation.append(("‹ Назад", previous))
+    if len(rows) > 15 and page < MAX_COLLECTION_PAGE:
+        following = CollectionPage(category=category, page=page + 1).pack()
+        navigation.append(("Дальше ›", following))
+    back = [("К коллекции", CollectionPage(category="", page=1).pack())]
+    keyboard = kb.menu(navigation, back) if navigation else kb.menu(back)
+    return "\n".join(lines), keyboard
+
+
 @router.message(Command("collection"))
 async def collection(message: Message, command: CommandObject) -> None:
     player = await prepare_player(message)
     if player is None:
         return
     args = (command.args or "").split()
-    if not args:
-        counts = await rq.collection_counts(player.id)
-        lines = ["<b>📖 Коллекция находок</b>", "Открыто по направлениям", ""]
-        for key, label in COLLECTIONS.items():
-            found, total = counts[key]
-            lines.append(
-                f"{label} · <b>{found}/{total}</b> · /collection {key}"
-            )
-        await message.reply("\n".join(lines), parse_mode="HTML")
-        return
     try:
-        key = args[0]
+        category = args[0] if args else ""
         page = int(args[1]) if len(args) == 2 else 1
-        if key not in COLLECTIONS or len(args) > 2 or not 1 <= page <= 10**8:
+        if args and (
+            category not in COLLECTIONS
+            or len(args) > 2
+            or not 1 <= page <= MAX_COLLECTION_PAGE
+        ):
             raise ValueError
     except ValueError:
         await message.reply("Пример: /collection roof 1. Категории: "
                             "roof, ride, stalk, dig.")
         return
-    rows = await rq.collection_page(player.id, key, page)
-    lines = [f"{COLLECTIONS[key]} · страница {page}"]
-    for row in rows[:15]:
-        mark = "✅" if row["found"] else "▫️"
-        lines.append(f"{mark} {row['name'][:120]}")
-    if not rows:
-        lines.append("На этой странице объектов нет.")
-    if len(rows) > 15:
-        lines.append(f"Дальше: /collection {key} {page + 1}")
-    await message.reply("\n".join(lines))
+    text, keyboard = await collection_view(player.id, category, page)
+    await message.reply(text, reply_markup=keyboard, parse_mode="HTML")
+
+
+@router.callback_query(CollectionPage.filter())
+async def browse_collection(
+    callback: CallbackQuery, callback_data: CollectionPage
+) -> None:
+    message = callback.message
+    player = callback.from_user
+    if (
+        not isinstance(message, Message)
+        or message.reply_to_message is None
+        or message.reply_to_message.from_user is None
+        or message.reply_to_message.from_user.id != player.id
+    ):
+        await callback.answer("Открой свою /collection", show_alert=True)
+        return
+    category, page = callback_data.category, callback_data.page
+    if category not in ("", *COLLECTIONS) or not (
+        1 <= page <= MAX_COLLECTION_PAGE
+    ):
+        await callback.answer("Открой /collection ещё раз", show_alert=True)
+        return
+    await callback.answer()
+    if not await check_player_access(message, player):
+        return
+    text, keyboard = await collection_view(player.id, category, page)
+    try:
+        await message.edit_text(text, reply_markup=keyboard, parse_mode="HTML")
+    except TelegramBadRequest as error:
+        if "message is not modified" not in error.message:
+            raise
 
 
 ADMIN_GREETING = (

@@ -284,6 +284,37 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             ["Только для администратора"],
         )
 
+    async def test_collection_buttons_paginate_for_the_owner(self):
+        calls = await self.command("/collection")
+        overview = next(c for c in calls if isinstance(c, SendMessage))
+        buttons = [row[0] for row in overview.reply_markup.inline_keyboard]
+        self.assertEqual(len(buttons), 4)
+        roofs = next(button for button in buttons if "Крыши" in button.text)
+        self.assertIn("0/51", roofs.text)
+
+        calls = await self.callback(roofs.callback_data, player=PLAYER + 1)
+        self.assertEqual(len(calls), 1)
+        self.assertIsInstance(calls[0], AnswerCallbackQuery)
+        self.assertTrue(calls[0].show_alert)
+
+        calls = await self.callback(roofs.callback_data)
+        first = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("страница 1", first.text)
+        forward = first.reply_markup.inline_keyboard[0][0]
+        self.assertIn("Дальше", forward.text)
+
+        calls = await self.callback(forward.callback_data)
+        second = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("страница 2", second.text)
+        back = second.reply_markup.inline_keyboard[-1][0]
+        self.assertEqual(back.text, "К коллекции")
+
+        calls = await self.callback(back.callback_data)
+        overview_again = next(
+            c for c in calls if isinstance(c, EditMessageText)
+        )
+        self.assertEqual(overview_again.reply_markup, overview.reply_markup)
+
     async def test_collection_chat_top_and_progress(self):
         calls = await self.command("/dig")
         photo = next(c for c in calls if isinstance(c, SendPhoto))
