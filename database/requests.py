@@ -1,0 +1,308 @@
+"""Operations for players, game events, leaderboards and promo codes."""
+
+import json
+from html import escape
+from random import choice, random
+from time import time
+
+from bot.config import COOLDOWN, LEVEL_CD, LEVEL_PRIM
+from database.base import OBJECT_TABLES, transaction
+
+MAX_INPUT_NUMBER = 2**31 - 1
+SCORE_NAMES = {
+    "roof": "руфинг",
+    "ride": "зцпч",
+    "stalk": "сталкерство",
+    "dig": "диггерство",
+}
+
+USER_UPSERT = """
+    INSERT INTO users (
+        tg_id, name, last_laz_time, level, object_status, xp_total,
+        xp_roof, xp_ride, xp_stalk, xp_dig, items
+    ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, '{}')
+    ON CONFLICT(tg_id) DO UPDATE SET name = excluded.name
+    WHERE users.name != excluded.name
+"""
+CHAT_UPSERT = """
+    INSERT INTO chats (tg_id, name, users) VALUES (?, ?, '{}')
+    ON CONFLICT(tg_id) DO UPDATE SET name = excluded.name
+    WHERE chats.name != excluded.name
+"""
+
+
+@transaction(write=True)
+def register_player(connection, tg_id, name, chat_id, chat_name) -> None:
+    connection.execute(USER_UPSERT, (tg_id, name))
+    connection.execute(CHAT_UPSERT, (chat_id, chat_name))
+
+
+@transaction(write=True)
+def user_register(connection, tg_id: int, name: str) -> None:
+    connection.execute(USER_UPSERT, (tg_id, name))
+
+
+@transaction(write=True)
+def chat_register(connection, tg_id: int, name: str) -> None:
+    connection.execute(CHAT_UPSERT, (tg_id, name))
+
+
+@transaction()
+def get_user_data(connection, tg_id: int) -> dict | None:
+    row = connection.execute(
+        "SELECT * FROM users WHERE tg_id = ?", (tg_id,)
+    ).fetchone()
+    if row is None:
+        return None
+    data = dict(row)
+    data["object_status"] = bool(row["object_status"])
+    data["items"] = json.loads(row["items"])
+    return data
+
+
+@transaction()
+def all_chats_ids(connection) -> list[int]:
+    return [row[0] for row in connection.execute("SELECT tg_id FROM chats")]
+
+
+@transaction(write=True)
+def delete_chat(connection, tg_id: int) -> None:
+    connection.execute("DELETE FROM chats WHERE tg_id = ?", (tg_id,))
+
+
+@transaction()
+def get_global_top(connection) -> dict:
+    top = {}
+    for category in ("total", *SCORE_NAMES):
+        limit = 10 if category == "total" else 3
+        rows = connection.execute(
+            f"""
+            SELECT name, xp_{category} AS xp, level FROM users
+            ORDER BY xp_{category} DESC, tg_id LIMIT ?
+            """,
+            (limit,),
+        )
+        top[category] = [dict(row) for row in rows]
+    return top
+
+
+def _current_event(connection):
+    return connection.execute(
+        "SELECT * FROM event ORDER BY rowid LIMIT 1"
+    ).fetchone()
+
+
+@transaction()
+def get_event_data_for_admin(connection) -> dict:
+    data = dict(_current_event(connection))
+    data["activated"] = bool(data["activated"])
+    return data
+
+
+@transaction(write=True)
+def event_reset(connection) -> None:
+    connection.execute("DELETE FROM event")
+    connection.execute(
+        """
+        INSERT INTO event (name, description, cd, prim, level, activated)
+        VALUES ('Ничего не происходит', '😳', 0, 0, 0, 0)
+        """
+    )
+
+
+@transaction(write=True)
+def set_event_parameters(connection, parameter: str, value: str | int) -> None:
+    if parameter in ("name", "description"):
+        limit = 128 if parameter == "name" else 2000
+        if not isinstance(value, str) or not 1 <= len(value.strip()) <= limit:
+            raise ValueError("Недопустимая длина текста")
+        value = value.strip()
+    elif parameter in ("cd", "prim", "level"):
+        if type(value) is not int or abs(value) > MAX_INPUT_NUMBER:
+            raise ValueError("Недопустимое числовое значение")
+    else:
+        raise ValueError("Неизвестный параметр ивента")
+
+    connection.execute(
+        f"UPDATE event SET {parameter} = ? "
+        "WHERE rowid = (SELECT MIN(rowid) FROM event)",
+        (value,),
+    )
+
+
+@transaction(write=True)
+def set_event_active(connection, active: bool) -> dict | None:
+    event = dict(_current_event(connection))
+    if bool(event["activated"]) == active:
+        return None
+    connection.execute(
+        "UPDATE event SET activated = ? WHERE name = ?",
+        (active, event["name"]),
+    )
+    event["activated"] = active
+    return event
+
+
+@transaction(write=True)
+def play_action(connection, tg_id: int, action: str) -> int | dict | None:
+    """Return seconds to wait, the awarded object, or None if unavailable."""
+    table = OBJECT_TABLES[action]
+    user = connection.execute(
+        "SELECT level, last_laz_time FROM users WHERE tg_id = ?", (tg_id,)
+    ).fetchone()
+    if user is None:
+        return None
+    event = _current_event(connection)
+    level = user["level"]
+    active = event["activated"]
+    event_cd = event["cd"] if active else 0
+    cooldown = max(COOLDOWN - LEVEL_CD * level - event_cd, 600)
+    now = round(time())
+    remaining = user["last_laz_time"] + cooldown - now
+    if remaining > 0 and user["last_laz_time"]:
+        return remaining
+
+    effective_level = level + (event["level"] if active else 0)
+    obj = connection.execute(
+        f"""
+        SELECT name, prim, xp, photo FROM {table}
+        WHERE min_level <= ? AND last_level >= ? AND name != ''
+        ORDER BY RANDOM() LIMIT 1
+        """,
+        (effective_level, effective_level),
+    ).fetchone()
+    if obj is None:
+        return None
+
+    risk = obj["prim"] - LEVEL_PRIM * level - (event["prim"] if active else 0)
+    failed = random() < risk / 100
+    xp = -obj["xp"] // 2 if failed else obj["xp"]
+    connection.execute(
+        f"""
+        UPDATE users SET last_laz_time = ?, xp_{action} = xp_{action} + ?,
+            xp_total = xp_total + ?,
+            object_status = object_status OR EXISTS (
+                SELECT 1 FROM levels WHERE level = ? AND object = ?
+            )
+        WHERE tg_id = ?
+        """,
+        (now, xp, xp, level + 1, obj["name"], tg_id),
+    )
+    return {
+        "name": obj["name"],
+        "photo": obj["photo"],
+        "prim": failed,
+        "xp": xp,
+    }
+
+
+def _level_progress(connection, tg_id):
+    row = connection.execute(
+        """
+        SELECT u.level, u.object_status, u.xp_roof, u.xp_ride, u.xp_stalk,
+               u.xp_dig, l.xp, l.object
+        FROM users AS u LEFT JOIN levels AS l ON l.level = u.level + 1
+        WHERE u.tg_id = ?
+        """,
+        (tg_id,),
+    ).fetchone()
+    if row is None:
+        return None
+    requirements = None
+    status = None
+    if row["xp"] is not None:
+        requirements = {"xp": row["xp"], "object": row["object"]}
+        status = {
+            f"xp_{mode}": row[f"xp_{mode}"] >= row["xp"]
+            for mode in SCORE_NAMES
+        }
+        status["object"] = bool(row["object_status"])
+    return {
+        "level": row["level"],
+        "requirements": requirements,
+        "status": status,
+    }
+
+
+@transaction()
+def get_level_progress(connection, tg_id: int) -> dict | None:
+    return _level_progress(connection, tg_id)
+
+
+@transaction(write=True)
+def level_up(connection, tg_id: int) -> int | None:
+    progress = _level_progress(connection, tg_id)
+    if not progress or not progress["status"]:
+        return None
+    if not all(progress["status"].values()):
+        return None
+    connection.execute(
+        """
+        UPDATE users SET level = level + 1, xp_total = 0, xp_roof = 0,
+            xp_ride = 0, xp_stalk = 0, xp_dig = 0, object_status = 0
+        WHERE tg_id = ?
+        """,
+        (tg_id,),
+    )
+    return progress["level"] + 1
+
+
+@transaction(write=True)
+def add_promo(connection, code: str, xp: int, activations: int) -> str:
+    code = code.strip().upper()
+    if not 1 <= len(code) <= 128 or any(char.isspace() for char in code):
+        raise ValueError("Недопустимый промокод")
+    if not 1 <= activations <= MAX_INPUT_NUMBER or abs(xp) > MAX_INPUT_NUMBER:
+        raise ValueError("Недопустимое число активаций или очков")
+    result = connection.execute(
+        """
+        INSERT INTO codes (promo, xp, activations, users)
+        VALUES (?, ?, ?, '[]') ON CONFLICT(promo) DO NOTHING
+        """,
+        (code, xp, activations),
+    )
+    if not result.rowcount:
+        return "Такой промокод уже существует"
+    return (
+        f"Добавлен код <b>{escape(code)}</b>\nАктиваций: {activations}"
+        f"\nДаёт очков: {xp}"
+    )
+
+
+@transaction(write=True)
+def use_promo(connection, code: str, tg_id: int) -> str:
+    code = code.strip().upper()
+    promo = connection.execute(
+        "SELECT * FROM codes WHERE promo = ?", (code,)
+    ).fetchone()
+    if promo is None:
+        return "<b>❌ Такого кода не существует</b>"
+    used = json.loads(promo["users"])
+    if tg_id in used:
+        return "<b>❌ Ты уже активировал этот код</b>"
+    if len(used) >= promo["activations"]:
+        return "<b>❌ Код достиг лимита активаций</b>"
+
+    category = choice(tuple(SCORE_NAMES))
+    xp = promo["xp"]
+    result = connection.execute(
+        f"UPDATE users SET xp_{category} = xp_{category} + ?, "
+        "xp_total = xp_total + ? WHERE tg_id = ?",
+        (xp, xp, tg_id),
+    )
+    if not result.rowcount:
+        return "Сначала зарегистрируйся с помощью /start"
+    used.append(tg_id)
+    connection.execute(
+        "UPDATE codes SET users = ? WHERE promo = ?", (json.dumps(used), code)
+    )
+    return (
+        f"<b>✅ Ты успешно активировал код {escape(code)}!</b>\n"
+        f"{xp:+d} очков за {SCORE_NAMES[category]}"
+    )
+
+
+@transaction(write=True)
+def delete_all_promo(connection) -> str:
+    connection.execute("DELETE FROM codes")
+    return "Все коды успешно удалены"

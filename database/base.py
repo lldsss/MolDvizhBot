@@ -1,0 +1,167 @@
+"""SQLite connections, transactions and backwards-compatible initialization."""
+
+import asyncio
+import os
+import sqlite3
+from contextlib import closing
+from functools import wraps
+from pathlib import Path
+
+from bot.config import ABANDONMENTS, LEVELS, ROOFS, SHELTERS, TRAINS
+
+DEFAULT_PATH = Path(__file__).resolve().parents[1] / "db.sqlite3"
+OBJECT_TABLES = {
+    "roof": "objects_roof",
+    "ride": "objects_ride",
+    "stalk": "objects_stalk",
+    "dig": "objects_dig",
+}
+
+SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS users (
+        tg_id INTEGER PRIMARY KEY,
+        name TEXT NOT NULL, last_laz_time INTEGER NOT NULL,
+        level INTEGER NOT NULL, object_status BOOLEAN NOT NULL,
+        xp_total INTEGER NOT NULL, xp_roof INTEGER NOT NULL,
+        xp_ride INTEGER NOT NULL, xp_dig INTEGER NOT NULL,
+        xp_stalk INTEGER NOT NULL, items JSON NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chats (
+        tg_id INTEGER PRIMARY KEY, name TEXT NOT NULL, users JSON NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS event (
+        name TEXT PRIMARY KEY NOT NULL, description TEXT NOT NULL,
+        cd INTEGER NOT NULL, prim INTEGER NOT NULL,
+        level INTEGER NOT NULL, activated BOOLEAN NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS levels (
+        level INTEGER PRIMARY KEY, xp INTEGER NOT NULL, object TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS codes (
+        promo TEXT PRIMARY KEY NOT NULL, activations INTEGER NOT NULL,
+        xp INTEGER NOT NULL, users JSON NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS items (
+        name TEXT PRIMARY KEY NOT NULL, price INTEGER NOT NULL,
+        cd INTEGER NOT NULL, prim INTEGER NOT NULL, level INTEGER NOT NULL
+    )
+    """,
+)
+
+
+def _database_path():
+    return Path(os.environ.get("BOT_DB_PATH") or DEFAULT_PATH)
+
+
+def _run_transaction(function, write, args, kwargs):
+    # Opening an existing file avoids creating an empty, public database
+    # when initialization was skipped or a configured path has changed.
+    uri = _database_path().resolve().as_uri() + "?mode=rw"
+    with closing(sqlite3.connect(uri, uri=True, timeout=15)) as connection:
+        connection.row_factory = sqlite3.Row
+        with connection:
+            # Reserve the write lock before reading balances or cooldowns.
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            return function(connection, *args, **kwargs)
+
+
+def transaction(*, write=False):
+    """Run the entire operation on a worker thread with one connection."""
+    def decorate(function):
+        @wraps(function)
+        async def run(*args, **kwargs):
+            return await asyncio.to_thread(
+                _run_transaction, function, write, args, kwargs
+            )
+
+        return run
+
+    return decorate
+
+
+def _initialize_catalog(connection, category, objects):
+    # Table names come only from the fixed game categories.
+    table = OBJECT_TABLES[category]
+    connection.execute(
+        f"""
+        CREATE TABLE IF NOT EXISTS {table} (
+            name TEXT PRIMARY KEY NOT NULL, prim INTEGER NOT NULL,
+            xp INTEGER NOT NULL, min_level INTEGER NOT NULL DEFAULT 0,
+            last_level INTEGER NOT NULL, photo TEXT NOT NULL
+        )
+        """
+    )
+    columns = connection.execute(f"PRAGMA table_info({table})")
+    if "min_level" not in {row["name"] for row in columns}:
+        connection.execute(
+            f"ALTER TABLE {table} ADD COLUMN "
+            "min_level INTEGER NOT NULL DEFAULT 0"
+        )
+    connection.executemany(
+        f"""
+        INSERT INTO {table} (name, prim, xp, min_level, last_level, photo)
+        VALUES (:name, :prim, :xp, :min_level, :last_level, :photo)
+        ON CONFLICT(name) DO NOTHING
+        """,
+        (
+            {"min_level": 0, **item}
+            for item in objects
+            if item["name"].strip()
+        ),
+    )
+
+
+@transaction(write=True)
+def _initialize(connection) -> None:
+    for statement in SCHEMA:
+        connection.execute(statement)
+
+    for category, objects in (
+        ("roof", ROOFS),
+        ("ride", TRAINS),
+        ("dig", SHELTERS),
+        ("stalk", ABANDONMENTS),
+    ):
+        _initialize_catalog(connection, category, objects)
+
+    connection.executemany(
+        """
+        INSERT INTO levels (level, xp, object) VALUES (:level, :xp, :object)
+        ON CONFLICT(level) DO NOTHING
+        """,
+        LEVELS,
+    )
+    connection.execute(
+        """
+        INSERT INTO event (name, description, cd, prim, level, activated)
+        SELECT 'Ничего не происходит', '😳', 0, 0, 0, 0
+        WHERE NOT EXISTS (SELECT 1 FROM event)
+        """
+    )
+    for score in ("total", *OBJECT_TABLES):
+        connection.execute(
+            f"CREATE INDEX IF NOT EXISTS idx_users_xp_{score} "
+            f"ON users (xp_{score} DESC, tg_id)"
+        )
+
+
+async def base_run() -> None:
+    path = _database_path()
+    try:
+        descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
+    except FileExistsError:
+        pass
+    else:
+        os.close(descriptor)
+    await _initialize()
