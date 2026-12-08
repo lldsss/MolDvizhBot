@@ -158,6 +158,24 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         await self.command("/me")
         self.assertEqual(await game.all_chats_ids(), [GROUP])
 
+    async def test_actions_require_group_even_for_admin(self):
+        for player in (PLAYER, ADMIN):
+            for command in ("/roof", "/stalk", "/dig", "/ride"):
+                with self.subTest(player=player, command=command):
+                    calls = await self.command(command, player, player)
+                    self.assertEqual(len(calls), 1)
+                    self.assertIsInstance(calls[0], SendMessage)
+                    self.assertIn("групповом чате", calls[0].text)
+            self.assertIsNone(await game.get_user_data(player))
+        self.assertEqual(await game.all_chats_ids(), [])
+
+        for chat_type, player in (("group", PLAYER), ("supergroup", ADMIN)):
+            message = self.make_message(player, GROUP, "/roof")
+            message["chat"]["type"] = chat_type
+            await self.send_update(message=message)
+            stats = await game.get_user_data(player)
+            self.assertGreater(stats["last_laz_time"], 0)
+
     async def test_event_and_promo_management_require_admin(self):
         await self.command("/add_promo BONUS 2 10", player=ADMIN)
         await self.command("/delete_all_promo")

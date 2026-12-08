@@ -176,6 +176,13 @@ async def command_start(message: Message) -> None:
 
 @router.message(Command(*ACTIONS))
 async def go(message: Message, command: CommandObject) -> None:
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        if message.chat.type == ChatType.PRIVATE:
+            await message.answer(
+                "Сделай ход в групповом чате, где разрешена игра.",
+                reply_markup=kb.add_group,
+            )
+        return
     player = await prepare_player(message)
     if player is None:
         return
