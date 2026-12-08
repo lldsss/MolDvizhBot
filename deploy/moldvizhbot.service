@@ -1,0 +1,26 @@
+[Unit]
+Description=MolDvizhBot Telegram game
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=moldvizhbot
+Group=moldvizhbot
+WorkingDirectory=/opt/moldvizhbot
+ExecStart=/opt/moldvizhbot/.venv-bot/bin/python /opt/moldvizhbot/main.py
+EnvironmentFile=/etc/moldvizhbot.env
+Environment=BOT_DB_PATH=/var/lib/moldvizhbot/db.sqlite3
+Environment=PYTHONUNBUFFERED=1
+StateDirectory=moldvizhbot
+StateDirectoryMode=0700
+UMask=0077
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+NoNewPrivileges=true
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

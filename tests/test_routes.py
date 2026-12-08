@@ -3,23 +3,33 @@
 import os
 import tempfile
 import unittest
+from contextlib import chdir
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
 from aiogram import Bot, Dispatcher
-from aiogram.methods import GetChatMember, SendMessage, SendPhoto
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.methods import (
+    AnswerCallbackQuery,
+    GetChatMember,
+    SendMessage,
+    SendPhoto,
+)
 from aiogram.types import (
     ChatMemberBanned,
     ChatMemberLeft,
     ChatMemberMember,
     ChatMemberRestricted,
+    FSInputFile,
     Update,
     User,
 )
 
 from bot import handlers
+from bot.media import telegram_photo
 from database import requests as game
 from database.base import base_run
+from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
 
 ADMIN = 100
 PLAYER = 200
@@ -101,6 +111,36 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(c, SendMessage) for c in calls))
         self.assertFalse(any(isinstance(c, SendPhoto) for c in calls))
 
+    async def test_bundled_photos_can_be_uploaded_from_any_directory(self):
+        items = ROOFS + TRAINS + SHELTERS + ABANDONMENTS
+        counts = await game.collection_counts(PLAYER)
+        self.assertEqual(sum(total for _, total in counts.values()), 86)
+        files = [r["photo"] for r in items if r["photo"].startswith("photos/")]
+        self.assertEqual(len(files), 32)
+        with tempfile.TemporaryDirectory() as workdir, chdir(workdir):
+            for filename in files:
+                with self.subTest(filename=filename):
+                    image = telegram_photo(filename)
+                    self.assertIsInstance(image, FSInputFile)
+                    chunks = [chunk async for chunk in image.read(self.bot)]
+                    self.assertTrue(b"".join(chunks).startswith(b"\xff\xd8"))
+        self.assertIsNone(telegram_photo("photos/../main.py"))
+
+    async def test_rejected_photo_keeps_reward_and_sends_result(self):
+        def reject_photo(bot, method, **kwargs):
+            if isinstance(method, SendPhoto):
+                raise TelegramBadRequest(method, "Photo unavailable")
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = reject_photo
+        with self.assertLogs("bot.handlers", level="WARNING"):
+            calls = await self.command("/dig")
+        reply = next(c for c in calls if isinstance(c, SendMessage))
+        self.assertIn("Новая находка", reply.text)
+        self.assertIn("1/", reply.text)
+        stats = await game.get_user_data(PLAYER)
+        self.assertNotEqual(stats["xp_dig"], 0)
+
     async def test_game_is_restricted_to_members_in_allowed_chats(self):
         for command, chat, status in (
             ("/top", GROUP - 1, ChatMemberMember),
@@ -146,6 +186,83 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                 for c in calls
             )
         )
+
+    async def test_version_is_available_only_to_admin(self):
+        expected = "Версия бота: 1.0"
+        calls = await self.command("/version", player=ADMIN)
+        replies = [c.text for c in calls if isinstance(c, SendMessage)]
+        self.assertEqual(replies, [expected])
+        self.assertEqual(await self.command("/version"), [])
+
+        calls = await self.command("/event", player=ADMIN)
+        reply = next(c for c in calls if isinstance(c, SendMessage))
+        panel = reply.reply_markup
+        buttons = [button for row in panel.inline_keyboard for button in row]
+        self.assertIn(
+            "admin_version", [button.callback_data for button in buttons]
+        )
+
+        calls = await self.callback("admin_version", player=ADMIN)
+        self.assertEqual(
+            [c.text for c in calls if isinstance(c, AnswerCallbackQuery)],
+            [expected],
+        )
+        calls = await self.callback("admin_version")
+        self.assertEqual(
+            [c.text for c in calls if isinstance(c, AnswerCallbackQuery)],
+            ["Только для администратора"],
+        )
+
+    async def test_collection_chat_top_and_progress(self):
+        calls = await self.command("/dig")
+        photo = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertIn("Новая находка", photo.caption)
+        calls = await self.command("/collection dig")
+        self.assertTrue(any("✅" in c.text for c in calls
+                            if isinstance(c, SendMessage)))
+        calls = await self.command("/top chat")
+        self.assertTrue(any("Лена &amp; Коля" in c.text for c in calls
+                            if isinstance(c, SendMessage)))
+        calls = await self.command("/level")
+        reply = next(c.text for c in calls if isinstance(c, SendMessage))
+        self.assertIn("0/100", reply)
+        self.assertIn("осталось 100", reply)
+        self.assertIn("/roof", reply)
+
+    async def test_object_editor_preview_confirm_and_cancel(self):
+        self.assertEqual(await self.command("/object"), [])
+        await self.callback("admin_objects", player=ADMIN)
+        await self.command("roof Башня", player=ADMIN)
+        await self.command("20 120 0 4", player=ADMIN)
+        self.assertIsNone(await game.get_object("roof", "Башня"))
+        await self.command("20 30 0 4", player=ADMIN)
+        message = self.make_message(ADMIN, GROUP, "")
+        del message["text"]
+        message["photo"] = [{
+            "file_id": "test-photo", "file_unique_id": "unique",
+            "width": 100, "height": 100,
+        }]
+        calls = await self.send_update(message=message)
+        preview = next(c for c in calls if isinstance(c, SendPhoto))
+        code = preview.reply_markup.inline_keyboard[0][0].callback_data
+        self.assertEqual(preview.photo, "test-photo")
+        self.assertIn("20", preview.caption)
+        await self.callback(code, player=PLAYER)
+        self.assertIsNone(await game.get_object("roof", "Башня"))
+        await self.callback(code, player=ADMIN)
+        obj = await game.get_object("roof", "Башня")
+        self.assertEqual((obj["xp"], obj["photo"]), (20, "test-photo"))
+        await self.command("/object", player=ADMIN)
+        await self.command("roof Башня", player=ADMIN)
+        await self.command("25 40 1 5", player=ADMIN)
+        calls = await self.command("-", player=ADMIN)
+        preview = next(c for c in calls if isinstance(c, SendPhoto))
+        new_code = preview.reply_markup.inline_keyboard[0][0].callback_data
+        await self.callback(code, player=ADMIN)
+        self.assertEqual(await game.get_object("roof", "Башня"), obj)
+        await self.command("/cancel", player=ADMIN)
+        await self.callback(new_code, player=ADMIN)
+        self.assertEqual(await game.get_object("roof", "Башня"), obj)
 
     async def test_level_button_checks_its_owner_and_subscription(self):
         with patch.object(game, "level_up", new_callable=AsyncMock) as promote:

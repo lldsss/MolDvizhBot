@@ -31,9 +31,9 @@ event_parameters = InlineKeyboardMarkup(
             ),
         ],
         [
-            InlineKeyboardButton(text="КД", callback_data="event_cd"),
-            InlineKeyboardButton(text="Прим", callback_data="event_prim"),
-            InlineKeyboardButton(text="Лвл", callback_data="event_level"),
+            InlineKeyboardButton(text="Таймер", callback_data="event_cd"),
+            InlineKeyboardButton(text="Риск", callback_data="event_prim"),
+            InlineKeyboardButton(text="Уровень", callback_data="event_level"),
         ],
         [
             InlineKeyboardButton(
@@ -43,11 +43,16 @@ event_parameters = InlineKeyboardMarkup(
                 text="Остановить", callback_data="event_stop"
             ),
         ],
+        [InlineKeyboardButton(text="Редактор объектов",
+                              callback_data="admin_objects")],
         [InlineKeyboardButton(text="Сбросить", callback_data="event_reset")],
         [
             InlineKeyboardButton(
                 text="Настройки", callback_data="event_parameters"
-            )
+            ),
+            InlineKeyboardButton(
+                text="Версия бота", callback_data="admin_version"
+            ),
         ],
     ]
 )

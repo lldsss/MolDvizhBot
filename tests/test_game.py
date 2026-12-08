@@ -23,6 +23,39 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             return conn.execute(query, parameters).fetchall()
 
+    async def test_discoveries_and_group_scores_survive_level_up(self):
+        await base_run()
+        await game.user_register(1, "Игрок")
+        first = await game.play_action(1, "ride", -10)
+        self.execute("UPDATE users SET last_laz_time = 0")
+        second = await game.play_action(1, "ride", -20)
+        self.assertTrue(first["new"])
+        self.assertFalse(second["new"])
+        await game.add_promo("LOCAL", 25, 1)
+        await game.use_promo("LOCAL", 1, -10)
+        self.execute("UPDATE users SET xp_roof=100, xp_ride=100, "
+                     "xp_stalk=100, xp_dig=100, object_status=1")
+        self.assertEqual(await game.level_up(1), 1)
+        await base_run()
+        self.assertEqual((await game.collection_counts(1))["ride"], (1, 4))
+        self.assertEqual((await game.get_chat_top(-10))[0]["xp"],
+                         first["xp"] + 25)
+        self.assertEqual((await game.get_chat_top(-20))[0]["xp"], second["xp"])
+        self.assertEqual(await game.get_chat_top(-30), [])
+
+    async def test_editor_commits_and_preserves_playable_ranges(self):
+        await base_run()
+        old = await game.get_object("dig", "Заброшенное купольное убежище")
+        edited = dict(old, xp=50)
+        await game.save_object("dig", edited, old)
+        await base_run()
+        self.assertEqual(await game.get_object("dig", old["name"]), edited)
+        with self.assertRaises(ValueError):
+            await game.save_object("dig", dict(old, xp=60), old)
+        with self.assertRaises(ValueError):
+            await game.save_object("dig", dict(edited, min_level=1), edited)
+        self.assertEqual(await game.get_object("dig", old["name"]), edited)
+
     async def test_parallel_actions_share_one_cooldown(self):
         await base_run()
         await game.user_register(1, "Игрок")
@@ -95,6 +128,21 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(objects, (table, next_level))
                 available.update(row[0] for row in objects)
             self.assertIn(target, available)
+
+    async def test_event_cannot_block_actions_or_level_target(self):
+        await base_run()
+        await game.user_register(1, "Игрок")
+        for field, value in (("cd", -1), ("prim", 101), ("level", 11)):
+            with self.assertRaises(ValueError):
+                await game.set_event_parameters(field, value)
+        await game.set_event_parameters("level", 10)
+        await game.set_event_active(True)
+        self.execute("UPDATE objects_roof SET last_level=0")
+        target = (await game.get_level_progress(1))["requirements"]["object"]
+        self.assertEqual((await game.play_action(1, "roof"))["name"], target)
+        self.execute("UPDATE users SET level=10, last_laz_time=0")
+        self.execute("UPDATE event SET level=2147483647")
+        self.assertIsInstance(await game.play_action(1, "ride"), dict)
 
     async def test_activity_uses_its_own_minimum_level(self):
         await base_run()

@@ -7,7 +7,8 @@ from contextlib import closing
 from functools import wraps
 from pathlib import Path
 
-from bot.config import ABANDONMENTS, LEVELS, ROOFS, SHELTERS, TRAINS
+from bot.config import LEVELS
+from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
 
 DEFAULT_PATH = Path(__file__).resolve().parents[1] / "db.sqlite3"
 OBJECT_TABLES = {
@@ -18,6 +19,23 @@ OBJECT_TABLES = {
 }
 
 SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS discoveries (
+        user_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY (user_id, category, name)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS chat_scores (
+        chat_id INTEGER NOT NULL, user_id INTEGER NOT NULL,
+        xp INTEGER NOT NULL,
+        PRIMARY KEY (chat_id, user_id)
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_chat_scores_rank
+    ON chat_scores (chat_id, xp DESC, user_id)
+    """,
     """
     CREATE TABLE IF NOT EXISTS users (
         tg_id INTEGER PRIMARY KEY,

@@ -118,8 +118,13 @@ def set_event_parameters(connection, parameter: str, value: str | int) -> None:
             raise ValueError("Недопустимая длина текста")
         value = value.strip()
     elif parameter in ("cd", "prim", "level"):
-        if type(value) is not int or abs(value) > MAX_INPUT_NUMBER:
-            raise ValueError("Недопустимое числовое значение")
+        maximum = {"cd": COOLDOWN, "prim": 100}.get(parameter)
+        if maximum is None:
+            maximum = connection.execute(
+                "SELECT MAX(level) FROM levels"
+            ).fetchone()[0]
+        if type(value) is not int or not 0 <= value <= maximum:
+            raise ValueError(f"Допустимые значения: от 0 до {maximum}.")
     else:
         raise ValueError("Неизвестный параметр ивента")
 
@@ -144,7 +149,9 @@ def set_event_active(connection, active: bool) -> dict | None:
 
 
 @transaction(write=True)
-def play_action(connection, tg_id: int, action: str) -> int | dict | None:
+def play_action(
+    connection, tg_id: int, action: str, chat_id: int | None = None
+) -> int | dict | None:
     """Return seconds to wait, the awarded object, or None if unavailable."""
     table = OBJECT_TABLES[action]
     user = connection.execute(
@@ -155,26 +162,37 @@ def play_action(connection, tg_id: int, action: str) -> int | dict | None:
     event = _current_event(connection)
     level = user["level"]
     active = event["activated"]
-    event_cd = event["cd"] if active else 0
+    event_cd = max(0, event["cd"]) if active else 0
     cooldown = max(COOLDOWN - LEVEL_CD * level - event_cd, 600)
     now = round(time())
     remaining = user["last_laz_time"] + cooldown - now
     if remaining > 0 and user["last_laz_time"]:
         return remaining
 
-    effective_level = level + (event["level"] if active else 0)
+    effective_level = level
+    if active and event["level"] > 0:
+        highest = connection.execute(
+            "SELECT MAX(level) FROM levels"
+        ).fetchone()[0]
+        effective_level = max(level, min(level + event["level"], highest))
     obj = connection.execute(
         f"""
         SELECT name, prim, xp, photo FROM {table}
-        WHERE min_level <= ? AND last_level >= ? AND name != ''
+        WHERE name != '' AND (
+            ? BETWEEN min_level AND last_level
+            OR (? BETWEEN min_level AND last_level AND name = (
+                SELECT object FROM levels WHERE level = ?
+            ))
+        )
         ORDER BY RANDOM() LIMIT 1
         """,
-        (effective_level, effective_level),
+        (effective_level, level, level + 1),
     ).fetchone()
     if obj is None:
         return None
 
-    risk = obj["prim"] - LEVEL_PRIM * level - (event["prim"] if active else 0)
+    event_bonus = max(0, event["prim"]) if active else 0
+    risk = obj["prim"] - LEVEL_PRIM * level - event_bonus
     failed = random() < risk / 100
     xp = -obj["xp"] // 2 if failed else obj["xp"]
     connection.execute(
@@ -188,7 +206,13 @@ def play_action(connection, tg_id: int, action: str) -> int | dict | None:
         """,
         (now, xp, xp, level + 1, obj["name"], tg_id),
     )
+    added = connection.execute(
+        "INSERT INTO discoveries VALUES (?, ?, ?) ON CONFLICT DO NOTHING",
+        (tg_id, action, obj["name"]),
+    ).rowcount
+    _credit_chat(connection, chat_id, tg_id, xp)
     return {
+        "new": bool(added),
         "name": obj["name"],
         "photo": obj["photo"],
         "prim": failed,
@@ -219,6 +243,7 @@ def _level_progress(connection, tg_id):
         status["object"] = bool(row["object_status"])
     return {
         "level": row["level"],
+        "scores": {mode: row[f"xp_{mode}"] for mode in SCORE_NAMES},
         "requirements": requirements,
         "status": status,
     }
@@ -226,7 +251,16 @@ def _level_progress(connection, tg_id):
 
 @transaction()
 def get_level_progress(connection, tg_id: int) -> dict | None:
-    return _level_progress(connection, tg_id)
+    progress = _level_progress(connection, tg_id)
+    if progress and progress["requirements"]:
+        name = progress["requirements"]["object"]
+        progress["commands"] = [
+            mode for mode, table in OBJECT_TABLES.items()
+            if connection.execute(
+                f"SELECT 1 FROM {table} WHERE name = ?", (name,)
+            ).fetchone()
+        ]
+    return progress
 
 
 @transaction(write=True)
@@ -270,7 +304,7 @@ def add_promo(connection, code: str, xp: int, activations: int) -> str:
 
 
 @transaction(write=True)
-def use_promo(connection, code: str, tg_id: int) -> str:
+def use_promo(connection, code: str, tg_id: int, chat_id=None) -> str:
     code = code.strip().upper()
     promo = connection.execute(
         "SELECT * FROM codes WHERE promo = ?", (code,)
@@ -292,6 +326,7 @@ def use_promo(connection, code: str, tg_id: int) -> str:
     )
     if not result.rowcount:
         return "Сначала зарегистрируйся с помощью /start"
+    _credit_chat(connection, chat_id, tg_id, xp)
     used.append(tg_id)
     connection.execute(
         "UPDATE codes SET users = ? WHERE promo = ?", (json.dumps(used), code)
@@ -306,3 +341,116 @@ def use_promo(connection, code: str, tg_id: int) -> str:
 def delete_all_promo(connection) -> str:
     connection.execute("DELETE FROM codes")
     return "Все коды успешно удалены"
+
+
+def _credit_chat(connection, chat_id, user_id, xp):
+    if chat_id is not None and chat_id < 0:
+        connection.execute(
+            """
+            INSERT INTO chat_scores VALUES (?, ?, ?)
+            ON CONFLICT(chat_id, user_id) DO UPDATE SET xp = xp + excluded.xp
+            """,
+            (chat_id, user_id, xp),
+        )
+
+
+@transaction()
+def get_chat_top(connection, chat_id) -> list:
+    rows = connection.execute(
+        """
+        SELECT u.name, s.xp FROM chat_scores s
+        JOIN users u ON u.tg_id = s.user_id
+        WHERE s.chat_id=? ORDER BY s.xp DESC, s.user_id LIMIT 10
+        """,
+        (chat_id,),
+    )
+    return [dict(row) for row in rows]
+
+
+@transaction()
+def collection_counts(connection, user_id) -> dict:
+    counts = {}
+    for category, table in OBJECT_TABLES.items():
+        row = connection.execute(
+            f"""
+            SELECT COUNT(d.name), COUNT(*) FROM {table} o
+            LEFT JOIN discoveries d ON d.name=o.name
+                AND d.category=? AND d.user_id=?
+            WHERE o.name != ''
+            """,
+            (category, user_id),
+        ).fetchone()
+        counts[category] = tuple(row)
+    return counts
+
+
+@transaction()
+def collection_page(connection, user_id, category, page) -> list:
+    table = OBJECT_TABLES[category]
+    rows = connection.execute(
+        f"""
+        SELECT o.name, d.name IS NOT NULL AS found FROM {table} o
+        LEFT JOIN discoveries d ON d.name=o.name AND d.category=?
+            AND d.user_id=?
+        WHERE o.name != '' ORDER BY o.name LIMIT 16 OFFSET ?
+        """,
+        (category, user_id, (page - 1) * 15),
+    )
+    return [dict(row) for row in rows]
+
+
+def _object(connection, category, name):
+    table = OBJECT_TABLES[category]
+    row = connection.execute(
+        f"SELECT * FROM {table} WHERE name = ?", (name,)
+    ).fetchone()
+    return dict(row) if row else None
+
+
+@transaction()
+def get_object(connection, category, name):
+    return _object(connection, category, name)
+
+
+@transaction(write=True)
+def save_object(connection, category, draft, previous):
+    table = OBJECT_TABLES[category]
+    if _object(connection, category, draft["name"]) != previous:
+        raise ValueError("Карточка изменилась. Откройте редактор заново.")
+    blocked = connection.execute(
+        """
+        SELECT level FROM levels WHERE object = ?
+        AND (level - 1) NOT BETWEEN ? AND ? LIMIT 1
+        """,
+        (draft["name"], draft["min_level"], draft["last_level"]),
+    ).fetchone()
+    if blocked:
+        raise ValueError(
+            f"Объект нужен для уровня {blocked[0]}. "
+            "Проверьте диапазон уровней."
+        )
+    connection.execute(
+        f"""
+        INSERT INTO {table} (name, xp, prim, min_level, last_level, photo)
+        VALUES (:name, :xp, :prim, :min_level, :last_level, :photo)
+        ON CONFLICT(name) DO UPDATE SET xp=excluded.xp, prim=excluded.prim,
+            min_level=excluded.min_level, last_level=excluded.last_level,
+            photo=excluded.photo
+        """,
+        draft,
+    )
+    if previous:
+        gap = connection.execute(
+            f"""
+            SELECT level FROM (
+                SELECT 0 AS level UNION SELECT level FROM levels
+            )
+            WHERE level BETWEEN ? AND ? AND NOT EXISTS (
+                SELECT 1 FROM {table}
+                WHERE name != '' AND level BETWEEN min_level AND last_level
+            ) LIMIT 1
+            """,
+            (previous["min_level"], previous["last_level"]),
+        ).fetchone()
+        if gap:
+            raise ValueError(f"На уровне {gap[0]} нужен хотя бы один объект.")

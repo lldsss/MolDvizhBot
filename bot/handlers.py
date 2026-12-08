@@ -19,17 +19,20 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, ChatMemberRestricted, Message, User
 
 from bot import keyboards as kb
-from bot.config import ACTIONS, ADMIN_ID, CHANNEL_ID, WHITELIST
+from bot import object_editor
+from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID, WHITELIST
+from bot.media import telegram_photo
 from database import requests as rq
 
 router = Router()
 logger = logging.getLogger(__name__)
+VERSION_MESSAGE = f"Версия бота: {BOT_VERSION}"
 
 EVENT_PROMPTS = {
     "name": "Укажи название ивента",
     "description": "Укажи описание ивента",
-    "cd": "Укажи понижение КД (в секундах)",
-    "prim": "Укажи понижение прима (в процентах)",
+    "cd": "На сколько секунд сократить перерыв между ходами?",
+    "prim": "На сколько процентных пунктов снизить риск неудачи?",
     "level": "Укажи повышение уровня",
 }
 EVENT_CALLBACKS = {
@@ -43,11 +46,9 @@ RANKINGS = {
     "stalk": "Топ-3 сталкера",
     "dig": "Топ-3 диггера",
 }
-DISCIPLINES = {
-    "roof": "руфинг",
-    "ride": "зцпч",
-    "stalk": "сталкерство",
-    "dig": "диггерство",
+COLLECTIONS = {
+    "roof": "Крыши", "ride": "Поезда",
+    "stalk": "Заброшенные объекты", "dig": "Подземные объекты",
 }
 
 
@@ -79,7 +80,7 @@ async def check_player_access(
 
     if message.chat.id not in WHITELIST:
         await message.reply(
-            "Бот находится в разработке и тут работать не будет"
+            "Эта группа пока не в списке разрешённых."
         )
         return False
 
@@ -101,7 +102,7 @@ async def check_player_access(
         return True
 
     await message.reply(
-        "🚫 Для работы <b>подпишись на каналы разработчика и спонсоров</b>",
+        "Для игры нужна подписка на <b>канал разработчика</b>.",
         reply_markup=kb.channels,
         parse_mode="HTML",
     )
@@ -162,9 +163,13 @@ async def command_start(message: Message) -> None:
     if player is None:
         return
     await message.reply(
-        f"<b>👋 Привет, {escape(player.full_name)}!</b>\n"
-        "Добро пожаловать в МДБота, чтобы всё работало, добавь бота в группу "
-        "и подпишись на каналы",
+        f"<b>Привет, {escape(player.full_name)}!</b>\n"
+        "Выбери направление для первого хода. Таймер у них общий.\n\n"
+        "/roof — крыши   ·   /ride — поезда\n"
+        "/stalk — заброшенные объекты   ·   /dig — подземелья\n\n"
+        "<b>Дневник игрока</b>\n"
+        "/me — профиль   ·   /collection — находки\n"
+        "/level — до повышения   ·   /top chat — рейтинг группы",
         parse_mode="HTML",
     )
 
@@ -175,12 +180,12 @@ async def go(message: Message, command: CommandObject) -> None:
     if player is None:
         return
     action = command.command
-    result = await rq.play_action(player.id, action)
+    result = await rq.play_action(player.id, action, message.chat.id)
     if isinstance(result, int):
         minutes, seconds = divmod(result, 60)
         await message.reply(
-            f"<b>⏳ Подожди {minutes} мин {seconds} с, "
-            "чтобы лазать дальше</b>",
+            f"<b>⏳ Перерыв между ходами</b>\n"
+            f"Следующий ход через <b>{minutes} мин {seconds} с</b>.",
             parse_mode="HTML",
         )
         return
@@ -193,15 +198,22 @@ async def go(message: Message, command: CommandObject) -> None:
     infinitive, past_tense, failures = ACTIONS[action]
     if result["prim"]:
         caption = (
-            f"❌ Ты хотел {infinitive} {name}, {choice(failures)}\n"
+            f"<b>Неудачный ход</b>\nТы хотел {infinitive} {name}, "
+            f"{choice(failures)}.\n\n"
             f"<b>{points}</b>"
         )
     else:
-        caption = f"🎉 Ты успешно {past_tense} {name}!\n<b>+{points}</b>"
-    if result["photo"]:
+        caption = f"<b>🎉 Удачный ход</b>\nТы {past_tense} {name}.\n\n"
+        caption += f"<b>+{points}</b>"
+    if result["new"]:
+        counts = await rq.collection_counts(player.id)
+        found, total = counts[action]
+        caption += f"\n✨ Новая находка! {found}/{total} · /collection"
+    picture = telegram_photo(result["photo"])
+    if picture:
         try:
             await message.reply_photo(
-                result["photo"], caption=caption, parse_mode="HTML"
+                picture, caption=caption, parse_mode="HTML"
             )
             return
         except TelegramBadRequest:
@@ -215,16 +227,57 @@ async def command_me(message: Message) -> None:
     if player is None:
         return
     stats = await rq.get_user_data(player.id)
+    counts = await rq.collection_counts(player.id)
+    found = sum(pair[0] for pair in counts.values())
+    total = sum(pair[1] for pair in counts.values())
     lines = [
-        f"👤 <b>Статистика {escape(stats['name'])}</b>",
-        f"⭐️ Уровень: {stats['level']}",
-        f"🏆 Всего очков: {stats['xp_total']}",
+        f"<b>{escape(stats['name'])}</b> · уровень {stats['level']}",
+        f"Очки уровня: <b>{stats['xp_total']}</b>",
         "",
+        "<b>По направлениям</b>",
     ]
-    for action, label in DISCIPLINES.items():
-        points = stats[f"xp_{action}"]
-        lines.append(f"Очков за {label}: {points}")
+    for action, label in COLLECTIONS.items():
+        lines.append(f"{label} · {stats[f'xp_{action}']}")
+    lines.extend(["", f"Находки: <b>{found}/{total}</b> · /collection",
+                  "До следующего уровня · /level"])
     await message.reply("\n".join(lines), parse_mode="HTML")
+
+
+@router.message(Command("collection"))
+async def collection(message: Message, command: CommandObject) -> None:
+    player = await prepare_player(message)
+    if player is None:
+        return
+    args = (command.args or "").split()
+    if not args:
+        counts = await rq.collection_counts(player.id)
+        lines = ["<b>📖 Коллекция находок</b>", "Открыто по направлениям", ""]
+        for key, label in COLLECTIONS.items():
+            found, total = counts[key]
+            lines.append(
+                f"{label} · <b>{found}/{total}</b> · /collection {key}"
+            )
+        await message.reply("\n".join(lines), parse_mode="HTML")
+        return
+    try:
+        key = args[0]
+        page = int(args[1]) if len(args) == 2 else 1
+        if key not in COLLECTIONS or len(args) > 2 or not 1 <= page <= 10**8:
+            raise ValueError
+    except ValueError:
+        await message.reply("Пример: /collection roof 1. Категории: "
+                            "roof, ride, stalk, dig.")
+        return
+    rows = await rq.collection_page(player.id, key, page)
+    lines = [f"{COLLECTIONS[key]} · страница {page}"]
+    for row in rows[:15]:
+        mark = "✅" if row["found"] else "▫️"
+        lines.append(f"{mark} {row['name'][:120]}")
+    if not rows:
+        lines.append("На этой странице объектов нет.")
+    if len(rows) > 15:
+        lines.append(f"Дальше: /collection {key} {page + 1}")
+    await message.reply("\n".join(lines))
 
 
 @router.message(Command("event"))
@@ -232,8 +285,24 @@ async def configure_event(message: Message, state: FSMContext) -> None:
     if is_admin(message):
         await state.clear()
         await message.reply(
-            "Укажи параметры ивента", reply_markup=kb.event_parameters
+            "<b>⚙ Панель администратора</b>\n"
+            "Выберите параметр события или откройте редактор объектов.",
+            reply_markup=kb.event_parameters, parse_mode="HTML",
         )
+
+
+@router.message(Command("version"))
+async def command_version(message: Message) -> None:
+    if is_admin(message):
+        await message.reply(VERSION_MESSAGE)
+
+
+@router.callback_query(F.data == "admin_version")
+async def version_callback(callback: CallbackQuery) -> None:
+    if callback.from_user.id == ADMIN_ID:
+        await callback.answer(VERSION_MESSAGE, show_alert=True)
+    else:
+        await callback.answer("Только для администратора", show_alert=True)
 
 
 @router.callback_query(F.data.in_(EVENT_CALLBACKS))
@@ -252,12 +321,13 @@ async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
     if parameter == "parameters":
         event = await rq.get_event_data_for_admin()
         await message.reply(
-            f"{event['name']}\n{event['description']}\n"
-            f"Понижение КД: {event['cd']} с\n"
-            f"Понижение прима: {event['prim']}%\n"
+            f"<b>{escape(event['name'])}</b>\n"
+            f"{escape(event['description'])}\n\n"
+            f"Сокращение перерыва: {event['cd']} с\n"
+            f"Снижение риска: {event['prim']}%\n"
             f"Повышение уровня: {event['level']}\n"
             f"Статус: {'запущен' if event['activated'] else 'остановлен'}",
-            parse_mode=None,
+            parse_mode="HTML",
         )
     elif parameter == "reset":
         await rq.event_reset()
@@ -303,20 +373,27 @@ async def command_level(message: Message) -> None:
         return
     if all(status.values()):
         await message.reply(
-            f"<b>{heading}\n‼️ Ты можешь его повысить!</b>\n\n"
-            "<i>При повышении уровня обнуляются очки и прогресс "
-            "по объектам, но КД и шанс приняться станут меньше "
-            "и объекты станут лучше</i>",
+            f"<b>{heading} · Всё готово к повышению</b>\n\n"
+            "<i>При повышении уровня обнуляются очки и цель уровня. "
+            "Коллекция сохранится. Перерыв между ходами станет короче, "
+            "риск неудачи снизится.</i>",
             reply_markup=kb.level_up,
             parse_mode="HTML",
         )
         return
-    lines = [f"<b>{heading}\n🚫 Пока ты не можешь его повысить</b>", ""]
-    for action, label in DISCIPLINES.items():
-        mark = "✅" if status[f"xp_{action}"] else "❌"
-        lines.append(f"{mark} Есть {requirements['xp']} очков за {label}")
-    mark = "✅" if status["object"] else "❌"
-    lines.append(f"{mark} Выпал объект «{escape(requirements['object'])}»")
+    lines = [f"<b>{heading} → {progress['level'] + 1}</b>", ""]
+    for action in COLLECTIONS:
+        mark = "✅" if status[f"xp_{action}"] else "▫️"
+        points = progress["scores"][action]
+        target = requirements["xp"]
+        left = max(0, target - points)
+        detail = f"осталось {left}" if left else "готово"
+        lines.append(f"{mark} {COLLECTIONS[action]}: {points}/{target} · "
+                     f"{detail}")
+    mark = "✅" if status["object"] else "▫️"
+    target_name = escape(requirements["object"])
+    hint = " ".join("/" + c for c in progress["commands"])
+    lines.append(f"{mark} Цель уровня: «{target_name}» {hint}")
     await message.reply("\n".join(lines), parse_mode="HTML")
 
 
@@ -346,8 +423,21 @@ async def level_up(callback: CallbackQuery) -> None:
 
 
 @router.message(Command("top"))
-async def command_top(message: Message) -> None:
+async def command_top(message: Message, command: CommandObject) -> None:
     if await prepare_player(message) is None:
+        return
+    if (command.args or "").strip().lower() == "chat":
+        if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            await message.reply("Открой /top chat в группе.")
+            return
+        entries = await rq.get_chat_top(message.chat.id)
+        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за ходы и промокоды", ""]
+        for place, entry in enumerate(entries, 1):
+            name = escape(entry["name"][:129])
+            lines.append(f"{place}. {name} · {format_xp_word(entry['xp'])}")
+        if not entries:
+            lines.append("Пока нет результатов. Сделай первый ход!")
+        await message.reply("\n".join(lines), parse_mode="HTML")
         return
     rankings = await rq.get_global_top()
     medals = ("🥇", "🥈", "🥉")
@@ -357,9 +447,9 @@ async def command_top(message: Message) -> None:
         for place, entry in enumerate(rankings[category], start=1):
             medal = medals[place - 1] if place <= len(medals) else f"{place}."
             name = escape(entry["name"][:129])
-            line = f"{medal} {name} — {entry['xp']} очков"
+            line = f"{medal} {name} · {format_xp_word(entry['xp'])}"
             if category == "total":
-                line += f" | {entry['level']} уровень"
+                line += f" · ур. {entry['level']}"
             lines.append(line)
         sections.append("\n".join(lines))
     # Each section fits Telegram's limit on its own, even with long names.
@@ -403,7 +493,7 @@ async def command_promo(message: Message, command: CommandObject) -> None:
         )
         return
     code = codes[0].upper()
-    result = await rq.use_promo(code, player.id)
+    result = await rq.use_promo(code, player.id, message.chat.id)
     await message.reply(result, parse_mode="HTML")
 
 
@@ -411,6 +501,39 @@ async def command_promo(message: Message, command: CommandObject) -> None:
 async def command_delete_all_promo(message: Message) -> None:
     if is_admin(message):
         await message.reply(await rq.delete_all_promo())
+
+
+@router.callback_query(F.data == "admin_objects")
+async def open_objects(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await callback.answer()
+    if isinstance(callback.message, Message):
+        await object_editor.begin(callback.message, state)
+
+
+@router.callback_query(F.data.startswith("save_object_"))
+async def save_object(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await object_editor.confirm(callback, state)
+
+
+@router.message(Command("cancel"), is_admin)
+async def cancel_editor(message: Message, state: FSMContext) -> None:
+    await state.clear()
+    await message.reply("Диалог завершён.")
+
+
+router.message.register(object_editor.begin, Command("object"), is_admin)
+router.message.register(object_editor.identity, object_editor.Editor.identity,
+                        is_admin)
+router.message.register(object_editor.parameters,
+                        object_editor.Editor.parameters, is_admin)
+router.message.register(object_editor.photo, object_editor.Editor.photo,
+                        is_admin)
 
 
 @router.message(Form.event_parameter)
@@ -426,14 +549,16 @@ async def set_event_parameter(message: Message, state: FSMContext) -> None:
         await message.reply(EVENT_PROMPTS[parameter])
         return
     value = message.text.strip()
-    try:
-        if parameter in ("cd", "prim", "level"):
+    if parameter in ("cd", "prim", "level"):
+        try:
             value = int(value)
+        except ValueError:
+            await message.reply("Введите целое число.")
+            return
+    try:
         await rq.set_event_parameters(parameter, value)
-    except ValueError:
-        await message.reply(
-            f"Недопустимое значение. {EVENT_PROMPTS[parameter]}"
-        )
+    except ValueError as error:
+        await message.reply(str(error))
         return
     await state.clear()
-    await message.reply(f"Установлено {parameter}: {value}", parse_mode=None)
+    await message.reply("✓ Настройки события сохранены.")
