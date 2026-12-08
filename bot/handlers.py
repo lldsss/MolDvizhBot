@@ -48,14 +48,16 @@ EVENT_CALLBACKS = {
 }
 RANKINGS = {
     "total": "🏆 Топ-10 по всем чатам",
-    "roof": "Топ-3 руфера",
-    "ride": "Топ-3 зацепера",
-    "stalk": "Топ-3 сталкера",
-    "dig": "Топ-3 диггера",
+    "roof": "🏙 Топ-3 по крышам",
+    "ride": "🚆 Топ-3 по поездам",
+    "stalk": "🏚 Топ-3 по заброшенным объектам",
+    "dig": "🔦 Топ-3 по подземным объектам",
 }
 COLLECTIONS = {
-    "roof": "Крыши", "ride": "Поезда",
-    "stalk": "Заброшенные объекты", "dig": "Подземные объекты",
+    "roof": "🏙 Крыши",
+    "ride": "🚆 Поезда",
+    "stalk": "🏚 Заброшенные объекты",
+    "dig": "🔦 Подземные объекты",
 }
 MAX_COLLECTION_PAGE = 10**8
 
@@ -181,13 +183,18 @@ async def command_start(message: Message) -> None:
     if player is None:
         return
     await message.reply(
-        f"<b>Привет, {escape(player.full_name)}!</b>\n"
+        f"<b>👋 Привет, {escape(player.full_name)}!</b>\n"
         "Выбери направление для первого хода. Таймер у них общий.\n\n"
-        "/roof — крыши   ·   /ride — поезда\n"
-        "/stalk — заброшенные объекты   ·   /dig — подземелья\n\n"
-        "<b>Дневник игрока</b>\n"
-        "/me — профиль   ·   /collection — находки\n"
-        "/level — до повышения   ·   /top — рейтинги",
+        "🏙 /roof — крыши\n"
+        "🚆 /ride — поезда\n"
+        "🏚 /stalk — заброшенные объекты\n"
+        "🔦 /dig — подземелья\n\n"
+        "<b>🧭 Дневник игрока</b>\n"
+        "👤 /me — профиль\n"
+        "📖 /collection — находки\n"
+        "⭐ /level — до повышения\n"
+        "🏆 /top — рейтинги\n"
+        "🎟 /promo — ввести промокод",
         parse_mode="HTML",
     )
 
@@ -223,7 +230,7 @@ async def go(message: Message, command: CommandObject) -> None:
     infinitive, past_tense, failures = ACTIONS[action]
     if result["prim"]:
         caption = (
-            f"<b>Неудачный ход</b>\nТы хотел {infinitive} {name}, "
+            f"<b>⚠️ Неудачный ход</b>\nТы хотел {infinitive} {name}, "
             f"{choice(failures)}.\n\n"
             f"<b>{points}</b>"
         )
@@ -233,7 +240,7 @@ async def go(message: Message, command: CommandObject) -> None:
     if result["new"]:
         counts = await rq.collection_counts(player.id)
         found, total = counts[action]
-        caption += f"\n✨ Новая находка! {found}/{total} · /collection"
+        caption += f"\n✨ Новая находка! {found}/{total}\n📖 /collection"
     picture = telegram_photo(result["photo"])
     if picture:
         try:
@@ -256,15 +263,19 @@ async def command_me(message: Message) -> None:
     found = sum(pair[0] for pair in counts.values())
     total = sum(pair[1] for pair in counts.values())
     lines = [
-        f"<b>{escape(stats['name'])}</b> · уровень {stats['level']}",
-        f"Очки уровня: <b>{stats['xp_total']}</b>",
+        f"<b>👤 {escape(stats['name'])}</b>",
+        f"⭐ Уровень <b>{stats['level']}</b>",
+        f"🎯 Очки уровня <b>{stats['xp_total']}</b>",
         "",
         "<b>По направлениям</b>",
     ]
     for action, label in COLLECTIONS.items():
-        lines.append(f"{label} · {stats[f'xp_{action}']}")
-    lines.extend(["", f"Находки: <b>{found}/{total}</b> · /collection",
-                  "До следующего уровня · /level"])
+        lines.append(f"{label} — {stats[f'xp_{action}']}")
+    lines.extend([
+        "",
+        f"📖 /collection — находки <b>{found}/{total}</b>",
+        "⬆️ /level — до следующего уровня",
+    ])
     await message.reply("\n".join(lines), parse_mode="HTML")
 
 
@@ -277,13 +288,13 @@ async def collection_view(
         for key, label in COLLECTIONS.items():
             found, total = counts[key]
             data = CollectionPage(category=key, page=1).pack()
-            buttons.append([(f"{label} · {found}/{total}", data)])
+            buttons.append([(f"{label} ({found}/{total})", data)])
         return "<b>📖 Коллекция находок</b>", kb.menu(*buttons)
 
     rows = await rq.collection_page(player_id, category, page)
-    lines = [f"<b>{COLLECTIONS[category]}</b> · страница {page}", ""]
+    lines = [f"<b>{COLLECTIONS[category]}</b>", f"📄 страница {page}", ""]
     for row in rows[:15]:
-        mark = "✅" if row["found"] else "▫️"
+        mark = "✅" if row["found"] else "⬜"
         lines.append(f"{mark} {escape(row['name'][:120])}")
     if not rows:
         lines.append("На этой странице объектов нет.")
@@ -478,7 +489,7 @@ async def command_level(message: Message) -> None:
         return
     if all(status.values()):
         await message.reply(
-            f"<b>{heading} · Всё готово к повышению</b>\n\n"
+            f"<b>{heading}</b>\n✅ Всё готово к повышению\n\n"
             "<i>При повышении уровня обнуляются очки и цель уровня. "
             "Коллекция сохранится. Перерыв между ходами станет короче, "
             "риск неудачи снизится.</i>",
@@ -493,7 +504,7 @@ async def command_level(message: Message) -> None:
         target = requirements["xp"]
         left = max(0, target - points)
         detail = f"осталось {left}" if left else "готово"
-        lines.append(f"{mark} {COLLECTIONS[action]}: {points}/{target} · "
+        lines.append(f"{mark} {COLLECTIONS[action]}: {points}/{target} — "
                      f"{detail}")
     mark = "✅" if status["object"] else "▫️"
     target_name = escape(requirements["object"])
@@ -536,9 +547,9 @@ async def global_top_pages() -> list[str]:
         for place, entry in enumerate(rankings[category], start=1):
             medal = medals[place - 1] if place <= len(medals) else f"{place}."
             name = escape(entry["name"][:129])
-            line = f"{medal} {name} · {format_xp_word(entry['xp'])}"
+            line = f"{medal} {name} — {format_xp_word(entry['xp'])}"
             if category == "total":
-                line += f" · ур. {entry['level']}"
+                line += f" (⭐ ур. {entry['level']})"
             lines.append(line)
         sections.append("\n".join(lines))
     # Each section fits Telegram's limit on its own, even with long names.
@@ -563,7 +574,7 @@ async def top_view(
         lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за ходы и промокоды", ""]
         for place, entry in enumerate(entries, 1):
             name = escape(entry["name"][:129])
-            lines.append(f"{place}. {name} · {format_xp_word(entry['xp'])}")
+            lines.append(f"{place}. {name} — {format_xp_word(entry['xp'])}")
         if not entries:
             lines.append("Пока нет результатов. Сделай первый ход!")
         return "\n".join(lines), kb.menu(

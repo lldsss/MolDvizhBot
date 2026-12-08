@@ -110,9 +110,10 @@ async def photo(message: Message, state: FSMContext) -> None:
     code = "save_object_" + token_hex(8)
     keyboard = kb.menu([("Сохранить", code)], [kb.CANCEL])
     text = (
-        f"<b>{escape(draft['name'])}</b> · /{data['category']}\n\n"
-        f"Награда <b>+{draft['xp']}</b> · Риск <b>{draft['prim']}%</b>\n"
-        f"Уровни <b>{draft['min_level']}–{draft['last_level']}</b>\n\n"
+        f"<b>🗺 {escape(draft['name'])}</b>\n/{data['category']}\n\n"
+        f"🎯 Награда <b>+{draft['xp']}</b>\n"
+        f"⚠️ Риск <b>{draft['prim']}%</b>\n"
+        f"⭐ Уровни <b>{draft['min_level']}–{draft['last_level']}</b>\n\n"
         "Проверьте карточку и нажмите «Сохранить»."
     )
     image = telegram_photo(picture)

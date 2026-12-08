@@ -15,7 +15,7 @@ add_group = InlineKeyboardMarkup(
     inline_keyboard=[
         [
             InlineKeyboardButton(
-                text="Добавить бота в группу",
+                text="👥 Добавить бота в группу",
                 url="https://t.me/moldvizh_bot?startgroup=addgroup",
             ),
         ]
@@ -37,7 +37,7 @@ admin_cancel = menu([CANCEL])
 PROMOS = ("‹ К промокодам", "admin_promos")
 admin_panel = menu(
     [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
-    [("Редактор объектов", "admin_objects"), ("Версия", "admin_version")],
+    [("🛠 Редактор объектов", "admin_objects"), ("ℹ️ Версия", "admin_version")],
 )
 promo_panel = menu(
     [("Создать промокод", "promo_new")],

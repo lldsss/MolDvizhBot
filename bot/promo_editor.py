@@ -23,7 +23,7 @@ async def begin(message: Message, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(Promo.code)
     await message.answer(
-        "1/3 · Введите промокод одним словом, например BONUS.",
+        "🎟 Шаг 1 из 3\nВведите промокод одним словом, например BONUS.",
         reply_markup=kb.promo_back,
     )
 
@@ -38,7 +38,7 @@ async def enter_code(message: Message, state: FSMContext) -> None:
     await state.update_data(code=code)
     await state.set_state(Promo.activations)
     await message.answer(
-        "2/3 · Сколько игроков смогут активировать код? "
+        "👥 Шаг 2 из 3\nСколько игроков смогут активировать код? "
         "Выберите число или введите своё.",
         reply_markup=kb.menu(
             [(str(n), f"promo_limit_{n}") for n in (1, 10, 50)],
@@ -65,7 +65,8 @@ async def set_number(message: Message, state: FSMContext, value: str) -> None:
         await state.update_data(activations=number)
         await state.set_state(Promo.xp)
         await message.answer(
-            "3/3 · Сколько очков даёт код? Выберите число или введите своё.",
+            "🎯 Шаг 3 из 3\nСколько очков даёт код?\n"
+            "Выберите число или введите своё.",
             reply_markup=kb.menu(
                 [(str(n), f"promo_xp_{n}") for n in (10, 50, 100)],
                 [kb.PROMOS],
