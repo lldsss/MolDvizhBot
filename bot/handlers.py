@@ -27,7 +27,7 @@ from aiogram.types import (
 
 from bot import keyboards as kb
 from bot import object_editor, promo_editor
-from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID, WHITELIST
+from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID
 from bot.media import telegram_photo
 from database import requests as rq
 
@@ -98,13 +98,7 @@ async def check_player_access(
         )
         return False
 
-    if message.chat.id not in WHITELIST:
-        await message.reply(
-            "Эта группа пока не в списке разрешённых."
-        )
-        return False
-
-    if welcome or player.id == ADMIN_ID:
+    if welcome:
         return True
 
     try:
@@ -122,7 +116,8 @@ async def check_player_access(
         return True
 
     await message.reply(
-        "Для игры нужна подписка на <b>канал разработчика</b>.",
+        "📢 Подпишись на <b>канал разработчика</b> "
+        "и повтори команду, чтобы играть.",
         reply_markup=kb.channels,
         parse_mode="HTML",
     )
@@ -145,7 +140,7 @@ async def prepare_player(
 
 async def send_message_to_all_chats(text: str, bot: Bot) -> None:
     for chat_id in await rq.all_chats_ids():
-        if chat_id not in WHITELIST:
+        if chat_id >= 0:
             continue
         for attempt in range(2):
             try:
@@ -194,8 +189,10 @@ async def command_start(message: Message) -> None:
         "📖 /collection — находки\n"
         "⭐ /level — до повышения\n"
         "🏆 /top — рейтинги\n"
-        "🎟 /promo — ввести промокод",
+        "🎟 /promo — ввести промокод\n\n"
+        "📢 Для игры подпишись на канал разработчика.",
         parse_mode="HTML",
+        reply_markup=kb.channels,
     )
 
 
@@ -204,7 +201,7 @@ async def go(message: Message, command: CommandObject) -> None:
     if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
         if message.chat.type == ChatType.PRIVATE:
             await message.answer(
-                "Сделай ход в групповом чате, где разрешена игра.",
+                "Сделай ход в групповом чате.",
                 reply_markup=kb.add_group,
             )
         return

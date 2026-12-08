@@ -1,11 +1,13 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
+from bot.config import CHANNEL_URL
+
 channels = InlineKeyboardMarkup(
     inline_keyboard=[
         [
             InlineKeyboardButton(
                 text="Канал разработчика",
-                url="https://t.me/rooferskiybotchannel",
+                url=CHANNEL_URL,
             ),
         ]
     ]
@@ -18,7 +20,8 @@ add_group = InlineKeyboardMarkup(
                 text="👥 Добавить бота в группу",
                 url="https://t.me/moldvizh_bot?startgroup=addgroup",
             ),
-        ]
+        ],
+        *channels.inline_keyboard,
     ]
 )
 

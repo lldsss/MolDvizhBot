@@ -49,7 +49,6 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         db_path = str(Path(directory) / "game.sqlite3")
         self.enterContext(patch.dict(os.environ, BOT_DB_PATH=db_path))
         self.enterContext(patch.object(handlers, "ADMIN_ID", ADMIN))
-        self.enterContext(patch.object(handlers, "WHITELIST", {GROUP, ADMIN}))
         self.api = AsyncMock(side_effect=self.telegram_reply)
         self.bot = Bot(token="1:offline", session=self.api)
         self.member_type = ChatMemberMember
@@ -150,9 +149,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         stats = await game.get_user_data(PLAYER)
         self.assertNotEqual(stats["xp_dig"], 0)
 
-    async def test_game_is_restricted_to_members_in_allowed_chats(self):
+    async def test_game_is_restricted_to_channel_members(self):
         for command, chat, status in (
-            ("/top", GROUP - 1, ChatMemberMember),
             ("/level", PLAYER, ChatMemberMember),
             ("/promo TEST", GROUP, ChatMemberLeft),
             ("/me", GROUP, ChatMemberBanned),
@@ -166,6 +164,26 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.member_type = ChatMemberRestricted
         await self.command("/me")
         self.assertEqual(await game.all_chats_ids(), [GROUP])
+
+    async def test_new_group_opens_after_required_channel_subscription(self):
+        group_id = GROUP - 1
+        self.member_type = ChatMemberLeft
+        calls = await self.command("/roof", ADMIN, group_id)
+        check = next(call for call in calls if isinstance(call, GetChatMember))
+        self.assertEqual(check.chat_id, -1003041436132)
+        self.assertEqual(check.user_id, ADMIN)
+        reply = next(call for call in calls if isinstance(call, SendMessage))
+        button = reply.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(button.text, "Канал разработчика")
+        self.assertEqual(button.url, "https://t.me/rooferskiybotchannel")
+        self.assertIsNone(await game.get_user_data(ADMIN))
+        self.assertEqual(await game.all_chats_ids(), [])
+
+        self.member_type = ChatMemberMember
+        await self.command("/roof", ADMIN, group_id)
+        stats = await game.get_user_data(ADMIN)
+        self.assertGreater(stats["last_laz_time"], 0)
+        self.assertEqual(await game.all_chats_ids(), [group_id])
 
     async def test_actions_require_group_even_for_admin(self):
         for player in (PLAYER, ADMIN):
