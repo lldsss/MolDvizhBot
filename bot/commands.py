@@ -11,7 +11,7 @@ from aiogram.types import (
     BotCommandScopeDefault,
 )
 
-from bot.config import ADMIN_ID
+from bot.config import ADMIN_IDS
 
 logger = logging.getLogger(__name__)
 SHOP_COMMANDS = [
@@ -40,12 +40,12 @@ async def register_commands(bot: Bot) -> None:
         (BotCommandScopeDefault(), GROUP_COMMANDS),
         (BotCommandScopeAllPrivateChats(), PRIVATE_COMMANDS),
     ]
-    if ADMIN_ID is not None:
-        admin_command = BotCommand(
-            command="admin", description="⚙ Админ-панель"
-        )
-        menus.append((BotCommandScopeChat(chat_id=ADMIN_ID),
-                      [admin_command, *PRIVATE_COMMANDS]))
+    admin_menu = [
+        BotCommand(command="admin", description="⚙ Админ-панель"),
+        *PRIVATE_COMMANDS,
+    ]
+    for admin_id in ADMIN_IDS:
+        menus.append((BotCommandScopeChat(chat_id=admin_id), admin_menu))
     for scope, commands in menus:
         try:
             await bot.set_my_commands(commands, scope=scope)

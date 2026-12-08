@@ -3,22 +3,29 @@
 import os
 
 
-def _read_admin_id() -> int | None:
+def _read_admin_ids() -> tuple[int, ...]:
     value = os.environ.get("BOT_ADMIN_ID", "").strip()
     if not value:
-        return None
-    try:
-        admin_id = int(value)
-    except ValueError:
-        message = "BOT_ADMIN_ID должен быть положительным числом."
-        raise SystemExit(message) from None
-    if not 0 < admin_id < 2**52:
-        raise SystemExit("BOT_ADMIN_ID вне диапазона Telegram ID.")
-    return admin_id
+        return ()
+    admin_ids = []
+    for part in value.split(","):
+        part = part.strip()
+        try:
+            admin_id = int(part)
+        except ValueError:
+            raise SystemExit(
+                "BOT_ADMIN_ID должен содержать один или несколько ID "
+                "через запятую."
+            ) from None
+        if not 0 < admin_id < 2**52:
+            raise SystemExit("BOT_ADMIN_ID вне диапазона Telegram ID.")
+        admin_ids.append(admin_id)
+    return tuple(dict.fromkeys(admin_ids))
 
 
 BOT_VERSION = "1.0"
-ADMIN_ID = _read_admin_id()
+ADMIN_IDS = _read_admin_ids()
+PAYMENT_SUPPORT_ID = ADMIN_IDS[0] if ADMIN_IDS else None
 COOLDOWN = 3600
 LEVEL_CD = 180
 LEVEL_PRIM = 5

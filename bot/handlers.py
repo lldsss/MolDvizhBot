@@ -30,7 +30,7 @@ from bot import keyboards as kb
 from bot import object_editor, promo_editor, shop, sponsors
 from bot.config import (
     ACTIONS,
-    ADMIN_ID,
+    ADMIN_IDS,
     BOT_VERSION,
     CHANNEL_ID,
     CHANNEL_NAME,
@@ -89,7 +89,7 @@ def is_admin(message: Message) -> bool:
     return (
         message.sender_chat is None
         and message.from_user is not None
-        and message.from_user.id == ADMIN_ID
+        and message.from_user.id in ADMIN_IDS
     )
 
 
@@ -98,7 +98,7 @@ async def check_player_access(
 ) -> bool:
     group = message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP)
     if not group and not (
-        message.chat.type == ChatType.PRIVATE and player.id == ADMIN_ID
+        message.chat.type == ChatType.PRIVATE and player.id in ADMIN_IDS
     ):
         await message.answer(
             "🚫 Я работаю только в группах. Добавь меня в группу "
@@ -397,7 +397,7 @@ async def command_admin(message: Message, state: FSMContext) -> None:
 
 @router.callback_query(F.data.in_({"admin_home", "admin_promos"}))
 async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     if not isinstance(callback.message, Message):
@@ -418,7 +418,7 @@ async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("promo_"))
 async def promo_button(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     await promo_editor.handle_button(callback, state)
@@ -429,7 +429,7 @@ async def sponsor_panel(
     callback: CallbackQuery, callback_data: sponsors.SponsorPanel,
     state: FSMContext,
 ) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     message = callback.message
@@ -449,7 +449,7 @@ async def sponsor_panel(
 
 @router.callback_query(F.data == "admin_version")
 async def version_callback(callback: CallbackQuery) -> None:
-    if callback.from_user.id == ADMIN_ID:
+    if callback.from_user.id in ADMIN_IDS:
         await callback.answer(VERSION_MESSAGE, show_alert=True)
     else:
         await callback.answer("Только для администратора", show_alert=True)
@@ -457,7 +457,7 @@ async def version_callback(callback: CallbackQuery) -> None:
 
 @router.callback_query(F.data.in_(EVENT_CALLBACKS))
 async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     message = callback.message
@@ -696,7 +696,7 @@ async def command_promo(message: Message, command: CommandObject) -> None:
 
 @router.callback_query(F.data == "admin_objects")
 async def open_objects(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     await callback.answer()
@@ -706,7 +706,7 @@ async def open_objects(callback: CallbackQuery, state: FSMContext) -> None:
 
 @router.callback_query(F.data.startswith("save_object_"))
 async def save_object(callback: CallbackQuery, state: FSMContext) -> None:
-    if callback.from_user.id != ADMIN_ID:
+    if callback.from_user.id not in ADMIN_IDS:
         await callback.answer("Только для администратора", show_alert=True)
         return
     await object_editor.confirm(callback, state)

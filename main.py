@@ -11,7 +11,7 @@ from aiogram.fsm.storage.base import BaseEventIsolation, StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 
 from bot.commands import register_commands
-from bot.config import ADMIN_ID
+from bot.config import ADMIN_IDS
 from bot.handlers import router
 from database.base import base_run
 
@@ -24,14 +24,14 @@ class EventEditorStorage(MemoryStorage):
 
 
 class EventEditorIsolation(BaseEventIsolation):
-    """Только администратор ведёт диалог с несколькими шагами."""
+    """Упорядочивает обновления во время административных диалогов."""
 
     def __init__(self) -> None:
         self._lock = asyncio.Lock()
 
     @asynccontextmanager
     async def lock(self, key: StorageKey) -> AsyncIterator[None]:
-        if key.user_id == ADMIN_ID:
+        if key.user_id in ADMIN_IDS:
             async with self._lock:
                 yield
         else:

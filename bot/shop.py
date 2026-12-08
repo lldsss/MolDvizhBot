@@ -21,7 +21,7 @@ from aiogram.types import (
 from aiogram.utils.deep_linking import create_start_link
 
 from bot import keyboards as kb
-from bot.config import ADMIN_ID
+from bot.config import PAYMENT_SUPPORT_ID
 from bot.items import ITEM_DURATION, SHOP_ITEMS
 from database import purchases
 
@@ -109,7 +109,7 @@ async def shop_button(
         )
         return
 
-    if ADMIN_ID is None:
+    if PAYMENT_SUPPORT_ID is None:
         await callback.answer("Оплата пока недоступна.", show_alert=True)
         return
     payload = await purchases.create_order(user_id, key)
@@ -198,12 +198,12 @@ async def payment_support(message: Message, command: CommandObject) -> None:
         )
         return
     player = message.from_user
-    if player is None or ADMIN_ID is None:
+    if player is None or PAYMENT_SUPPORT_ID is None:
         await message.answer("Поддержка магазина пока недоступна.")
         return
     try:
         await message.bot.send_message(
-            ADMIN_ID,
+            PAYMENT_SUPPORT_ID,
             "⭐ Вопрос об оплате от "
             f'<a href="tg://user?id={player.id}">{escape(player.full_name)}</a>'
             f"\n\n{escape(details)}",

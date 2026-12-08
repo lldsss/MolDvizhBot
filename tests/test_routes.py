@@ -36,7 +36,7 @@ from aiogram.types import (
 )
 from PIL import Image
 
-from bot import commands, handlers, media, shop
+from bot import commands, config, handlers, media, shop
 from bot.media import jpeg_bytes, telegram_photo
 from database import purchases, sponsors
 from database import requests as game
@@ -59,8 +59,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         directory = self.enterContext(tempfile.TemporaryDirectory())
         db_path = str(Path(directory) / "game.sqlite3")
         self.enterContext(patch.dict(os.environ, BOT_DB_PATH=db_path))
-        self.enterContext(patch.object(handlers, "ADMIN_ID", ADMIN))
-        self.enterContext(patch.object(shop, "ADMIN_ID", ADMIN))
+        self.enterContext(patch.object(handlers, "ADMIN_IDS", (ADMIN,)))
+        self.enterContext(patch.object(shop, "PAYMENT_SUPPORT_ID", ADMIN))
         self.download_photo = self.enterContext(
             patch.object(media, "download_catalog_photo",
                          new_callable=AsyncMock, return_value=None)
@@ -286,18 +286,34 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await sponsors.list_channels(), [])
 
     async def test_menus_are_installed_with_admin_only_in_private_scope(self):
-        with patch.object(commands, "ADMIN_ID", ADMIN):
+        admins = (ADMIN, ADMIN + 1)
+        with patch.object(commands, "ADMIN_IDS", admins):
             await commands.register_commands(self.bot)
         menus = [call.args[1] for call in self.api.await_args_list]
         self.assertTrue(all(isinstance(menu, SetMyCommands) for menu in menus))
         self.assertEqual([menu.scope.type for menu in menus],
-                         ["default", "all_private_chats", "chat"])
+                         ["default", "all_private_chats", "chat", "chat"])
         self.assertIn("roof", [c.command for c in menus[0].commands])
         self.assertIn("buy", [c.command for c in menus[1].commands])
         self.assertNotIn("admin", [c.command for c in menus[0].commands])
         self.assertNotIn("admin", [c.command for c in menus[1].commands])
-        self.assertIn("admin", [c.command for c in menus[2].commands])
-        self.assertEqual(menus[2].scope.chat_id, ADMIN)
+        self.assertEqual([menu.scope.chat_id for menu in menus[2:]],
+                         list(admins))
+        for menu in menus[2:]:
+            self.assertIn("admin", [c.command for c in menu.commands])
+
+    async def test_admin_list_grants_panel_access_to_both_accounts(self):
+        other = ADMIN + 1
+        with patch.dict(os.environ, BOT_ADMIN_ID=f"{ADMIN}, {other}, {ADMIN}"):
+            admins = config._read_admin_ids()
+        self.assertEqual(admins, (ADMIN, other))
+        with patch.object(handlers, "ADMIN_IDS", admins):
+            for user in admins:
+                calls = await self.command("/admin", user, user)
+                self.assertTrue(any(isinstance(c, SendMessage) for c in calls))
+                calls = await self.callback("admin_version", user, chat=user)
+                self.assertIn("Версия бота", calls[0].text)
+            self.assertEqual(await self.command("/admin", PLAYER, PLAYER), [])
 
     async def test_stars_invoice_and_successful_payment(self):
         calls = await self.command("/start shop", PLAYER, PLAYER)
