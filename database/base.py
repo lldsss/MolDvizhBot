@@ -10,7 +10,7 @@ from pathlib import Path
 from bot.config import LEVELS
 from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
 
-DEFAULT_PATH = Path(__file__).resolve().parents[1] / "db.sqlite3"
+PROJECT_DIR = Path(__file__).resolve().parents[1]
 OBJECT_TABLES = {
     "roof": "objects_roof",
     "ride": "objects_ride",
@@ -78,8 +78,13 @@ SCHEMA = (
 )
 
 
-def _database_path():
-    return Path(os.environ.get("BOT_DB_PATH") or DEFAULT_PATH)
+def _database_path() -> Path:
+    configured = os.environ.get("BOT_DB_PATH")
+    if configured:
+        return Path(configured)
+    if PROJECT_DIR == Path("/app"):
+        return PROJECT_DIR / "data" / "db.sqlite3"
+    return PROJECT_DIR / "db.sqlite3"
 
 
 def _run_transaction(function, write, args, kwargs):
@@ -176,6 +181,7 @@ def _initialize(connection) -> None:
 
 async def base_run() -> None:
     path = _database_path()
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
     try:
         descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_RDWR, 0o600)
     except FileExistsError:

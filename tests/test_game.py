@@ -9,6 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
+from database import base
 from database import requests as game
 from database.base import base_run
 
@@ -22,6 +23,21 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     def execute(self, query, *parameters):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             return conn.execute(query, parameters).fetchall()
+
+    async def test_persistent_storage_and_restart(self):
+        with patch.object(base, "PROJECT_DIR", Path("/app")):
+            with patch.dict(os.environ, BOT_DB_PATH=""):
+                self.assertEqual(base._database_path(),
+                                 Path("/app/data/db.sqlite3"))
+            nested = self.path.parent / "data" / "db.sqlite3"
+            with patch.dict(os.environ, BOT_DB_PATH=str(nested)):
+                await base_run()
+                await game.user_register(1, "Игрок")
+                award = await game.play_action(1, "roof")
+                await base_run()
+                self.assertTrue(nested.is_file())
+                self.assertEqual((await game.get_user_data(1))["xp_total"],
+                                 award["xp"])
 
     async def test_discoveries_and_group_scores_survive_level_up(self):
         await base_run()
