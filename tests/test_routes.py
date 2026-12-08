@@ -331,6 +331,30 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("осталось 100", reply)
         self.assertIn("/roof", reply)
 
+    async def test_top_buttons_switch_between_global_and_chat_rankings(self):
+        await self.command("/dig")
+        calls = await self.command("/top")
+        global_top = next(c for c in calls if isinstance(c, SendMessage))
+        chat_button = global_top.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(chat_button.text, "Топ чата")
+
+        calls = await self.callback(chat_button.callback_data)
+        chat_top = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("Топ-10 этого чата", chat_top.text)
+        self.assertIn("Лена &amp; Коля", chat_top.text)
+        back = chat_top.reply_markup.inline_keyboard[0][0]
+        calls = await self.callback(back.callback_data)
+        returned = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertEqual(returned.text, global_top.text)
+        self.assertEqual(returned.reply_markup, global_top.reply_markup)
+
+        self.member_type = ChatMemberLeft
+        calls = await self.callback(chat_button.callback_data)
+        self.assertFalse(any(isinstance(c, EditMessageText) for c in calls))
+        calls = await self.callback(chat_button.callback_data, ADMIN,
+                                    chat=ADMIN)
+        self.assertFalse(any(isinstance(c, EditMessageText) for c in calls))
+
     async def test_object_editor_preview_confirm_and_cancel(self):
         self.assertEqual(await self.command("/object"), [])
         await self.callback("admin_objects", player=ADMIN)

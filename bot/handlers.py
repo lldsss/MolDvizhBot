@@ -69,6 +69,11 @@ class CollectionPage(CallbackData, prefix="collection"):
     page: int
 
 
+class TopPage(CallbackData, prefix="top"):
+    ranking: str
+    page: int = 1
+
+
 def is_admin(message: Message) -> bool:
     return (
         message.sender_chat is None
@@ -182,7 +187,7 @@ async def command_start(message: Message) -> None:
         "/stalk — заброшенные объекты   ·   /dig — подземелья\n\n"
         "<b>Дневник игрока</b>\n"
         "/me — профиль   ·   /collection — находки\n"
-        "/level — до повышения   ·   /top chat — рейтинг группы",
+        "/level — до повышения   ·   /top — рейтинги",
         parse_mode="HTML",
     )
 
@@ -535,23 +540,7 @@ async def level_up(callback: CallbackQuery) -> None:
     )
 
 
-@router.message(Command("top"))
-async def command_top(message: Message, command: CommandObject) -> None:
-    if await prepare_player(message) is None:
-        return
-    if (command.args or "").strip().lower() == "chat":
-        if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
-            await message.reply("Открой /top chat в группе.")
-            return
-        entries = await rq.get_chat_top(message.chat.id)
-        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за ходы и промокоды", ""]
-        for place, entry in enumerate(entries, 1):
-            name = escape(entry["name"][:129])
-            lines.append(f"{place}. {name} · {format_xp_word(entry['xp'])}")
-        if not entries:
-            lines.append("Пока нет результатов. Сделай первый ход!")
-        await message.reply("\n".join(lines), parse_mode="HTML")
-        return
+async def global_top_pages() -> list[str]:
     rankings = await rq.get_global_top()
     medals = ("🥇", "🥈", "🥉")
     sections = []
@@ -566,15 +555,87 @@ async def command_top(message: Message, command: CommandObject) -> None:
             lines.append(line)
         sections.append("\n".join(lines))
     # Each section fits Telegram's limit on its own, even with long names.
+    pages = []
     page = ""
     for section in sections:
         candidate = f"{page}\n\n{section}" if page else section
         if len(unescape(candidate).encode("utf-16-le")) > 2 * 4096:
-            await message.reply(page, parse_mode="HTML")
+            pages.append(page)
             page = section
         else:
             page = candidate
-    await message.reply(page, parse_mode="HTML")
+    pages.append(page)
+    return pages
+
+
+async def top_view(
+    message: Message, selection: TopPage
+) -> tuple[str, InlineKeyboardMarkup | None]:
+    if selection.ranking == "chat":
+        entries = await rq.get_chat_top(message.chat.id)
+        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за ходы и промокоды", ""]
+        for place, entry in enumerate(entries, 1):
+            name = escape(entry["name"][:129])
+            lines.append(f"{place}. {name} · {format_xp_word(entry['xp'])}")
+        if not entries:
+            lines.append("Пока нет результатов. Сделай первый ход!")
+        return "\n".join(lines), kb.menu(
+            [("‹ Общий топ", TopPage(ranking="global").pack())]
+        )
+
+    pages = await global_top_pages()
+    page = min(selection.page, len(pages))
+    rows = []
+    if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
+        rows.append([("Топ чата", TopPage(ranking="chat").pack())])
+    navigation = []
+    if page > 1:
+        previous = TopPage(ranking="global", page=page - 1).pack()
+        navigation.append(("‹ Назад", previous))
+    if page < len(pages):
+        following = TopPage(ranking="global", page=page + 1).pack()
+        navigation.append(("Дальше ›", following))
+    if navigation:
+        rows.append(navigation)
+    return pages[page - 1], kb.menu(*rows) if rows else None
+
+
+@router.message(Command("top"))
+async def command_top(message: Message, command: CommandObject) -> None:
+    if await prepare_player(message) is None:
+        return
+    ranking = "global"
+    if (command.args or "").strip().lower() == "chat":
+        if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+            await message.reply("Открой /top в группе и нажми «Топ чата».")
+            return
+        ranking = "chat"
+    text, keyboard = await top_view(message, TopPage(ranking=ranking))
+    await message.reply(text, parse_mode="HTML", reply_markup=keyboard)
+
+
+@router.callback_query(TopPage.filter())
+async def browse_top(callback: CallbackQuery, callback_data: TopPage) -> None:
+    message = callback.message
+    if (
+        not isinstance(message, Message)
+        or callback_data.ranking not in ("global", "chat")
+        or callback_data.page < 1
+        or (callback_data.ranking == "chat" and message.chat.type not in (
+            ChatType.GROUP, ChatType.SUPERGROUP
+        ))
+    ):
+        await callback.answer("Открой /top ещё раз.", show_alert=True)
+        return
+    await callback.answer()
+    if not await check_player_access(message, callback.from_user):
+        return
+    text, keyboard = await top_view(message, callback_data)
+    try:
+        await message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+    except TelegramBadRequest as error:
+        if "message is not modified" not in error.message:
+            raise
 
 
 @router.message(Command("add_promo"))
