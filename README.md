@@ -72,8 +72,9 @@ export BOT_TOKEN BOT_ADMIN_ID
 
 1. Создайте Telegram-бота в панели Bothost. Выберите Python и aiogram,
    укажите Git URL `https://github.com/lldsss/MolDvizhBot.git`, ветку `main`
-   и главный файл `main.py`. Проект использует Python 3.11+ и long polling.
-   Зависимости устанавливаются из `requirements.txt`.
+   и главный файл `main.py`. В «Дополнительных настройках» включите
+   «Использовать собственный Dockerfile». Файл из репозитория устанавливает
+   зависимости из `requirements.txt` и запускает бота в режиме long polling.
 2. В поле Bot Token введите действующий токен от @BotFather. Bothost передаст
    его боту как `BOT_TOKEN`. В разделе «Переменные окружения» задайте
    `BOT_ADMIN_ID` (ваш числовой Telegram ID) и
@@ -93,6 +94,7 @@ export BOT_TOKEN BOT_ADMIN_ID
    перезапуска, чтобы проверить сохранение прогресса.
 
 [Создание бота на Bothost](https://bothost.ru/docs/getting-started) ·
+[Кастомный Dockerfile](https://bothost.ru/docs/custom-dockerfile) ·
 [Хранение базы](https://bothost.ru/docs/database-storage)
 
 ## Проверка

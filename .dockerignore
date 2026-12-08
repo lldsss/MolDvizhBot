@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!requirements.txt
+!main.py
+!bot/
+!bot/*.py
+!database/
+!database/*.py
+!telegram_catalog/
+!telegram_catalog/*.py
+!telegram_catalog/photos/
+!telegram_catalog/photos/*.jpg
