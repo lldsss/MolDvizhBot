@@ -6,17 +6,28 @@ import sqlite3
 from contextlib import closing
 from functools import wraps
 from pathlib import Path
+from urllib.parse import quote
 
 from bot.config import LEVELS
 from telegram_catalog.objects import (
     ABANDONMENTS,
     BEGOVOY_PHOTO,
+    BELART_PHOTO,
+    EP2D_PHOTO,
     ROOFS,
     SHELTERS,
     TRAINS,
 )
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+EP2D_THUMBNAIL = quote(
+    "ЭП2Д-0012,_Russia,_Moscow,_Moskva-Rizhskaya_-_Podmoskovnaya_stretch_"
+    "(Trainpix_208508).jpg", safe=""
+)
+LEGACY_EP2D_PHOTO = (
+    "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2b/"
+    f"{EP2D_THUMBNAIL}/1200px-{EP2D_THUMBNAIL}"
+)
 OBJECT_TABLES = {
     "roof": "objects_roof",
     "ride": "objects_ride",
@@ -195,6 +206,19 @@ def _initialize(connection) -> None:
             "1_Qsaa%20(4).jpg",
             "https://www.kvartiravmoskve.ru/imagecache/"
             "5798a5fb4225fd2f231c6bf63f9f557c.jpg",
+        ),
+    )
+    connection.execute(
+        "UPDATE objects_ride SET photo = ? WHERE name = ? AND photo = ?",
+        (EP2D_PHOTO, "ЭП2Д", LEGACY_EP2D_PHOTO),
+    )
+    connection.execute(
+        "UPDATE objects_roof SET photo = ? WHERE name = ? AND photo = ?",
+        (
+            BELART_PHOTO,
+            "ЖК «БелАрт»",
+            "https://www.bsn.ru/img/uploads/big/81/"
+            "81c7bf99c2bf191d73e2d258ff8905f6.jpg",
         ),
     )
 

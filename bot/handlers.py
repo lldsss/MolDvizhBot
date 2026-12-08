@@ -36,7 +36,7 @@ from bot.config import (
     CHANNEL_NAME,
     CHANNEL_URL,
 )
-from bot.media import PHOTO_CREDITS, telegram_photo
+from bot.media import PHOTO_CREDITS, resolve_catalog_photo
 from database import requests as rq
 from database import sponsors as sponsor_records
 
@@ -255,7 +255,7 @@ async def go(message: Message, command: CommandObject) -> None:
         counts = await rq.collection_counts(player.id)
         found, total = counts[action]
         caption += f"\n✨ Новая находка! {found}/{total}\n📖 /collection"
-    picture = telegram_photo(result["photo"])
+    picture = await resolve_catalog_photo(result["photo"])
     if picture:
         try:
             await message.reply_photo(
@@ -265,7 +265,8 @@ async def go(message: Message, command: CommandObject) -> None:
             )
             return
         except TelegramBadRequest:
-            logger.warning("Telegram отклонил фотографию объекта")
+            logger.warning("Telegram отклонил фотографию объекта %s",
+                           result["name"])
     await message.reply(caption, parse_mode="HTML")
 
 

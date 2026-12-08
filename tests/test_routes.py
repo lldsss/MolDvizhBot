@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from contextlib import chdir
+from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
 
@@ -24,6 +25,7 @@ from aiogram.methods import (
     SetMyCommands,
 )
 from aiogram.types import (
+    BufferedInputFile,
     ChatMemberBanned,
     ChatMemberLeft,
     ChatMemberMember,
@@ -32,9 +34,10 @@ from aiogram.types import (
     Update,
     User,
 )
+from PIL import Image
 
-from bot import commands, handlers, shop
-from bot.media import telegram_photo
+from bot import commands, handlers, media, shop
+from bot.media import jpeg_bytes, telegram_photo
 from database import purchases, sponsors
 from database import requests as game
 from database.base import base_run
@@ -58,6 +61,10 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, BOT_DB_PATH=db_path))
         self.enterContext(patch.object(handlers, "ADMIN_ID", ADMIN))
         self.enterContext(patch.object(shop, "ADMIN_ID", ADMIN))
+        self.download_photo = self.enterContext(
+            patch.object(media, "download_catalog_photo",
+                         new_callable=AsyncMock, return_value=None)
+        )
         self.api = AsyncMock(side_effect=self.telegram_reply)
         self.bot = Bot(token="1:offline", session=self.api)
         self.member_type = ChatMemberMember
@@ -142,6 +149,20 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                     chunks = [chunk async for chunk in image.read(self.bot)]
                     self.assertTrue(b"".join(chunks).startswith(b"\xff\xd8"))
         self.assertIsNone(telegram_photo("photos/../main.py"))
+
+    async def test_remote_photo_is_uploaded_as_jpeg(self):
+        source = BytesIO()
+        with Image.new("RGB", (1920, 960), "orange") as picture:
+            picture.save(source, "WEBP")
+        jpeg = jpeg_bytes(source.getvalue())
+        with Image.open(BytesIO(jpeg)) as image:
+            self.assertEqual((image.format, image.size), ("JPEG", (1600, 800)))
+        self.download_photo.return_value = BufferedInputFile(jpeg, "photo.jpg")
+        calls = await self.command("/ride")
+        photo = next(call for call in calls if isinstance(call, SendPhoto))
+        self.assertIsInstance(photo.photo, BufferedInputFile)
+        self.assertEqual(photo.photo.data, jpeg)
+        self.download_photo.assert_awaited_once()
 
     async def test_rejected_photo_keeps_reward_and_sends_result(self):
         def reject_photo(bot, method, **kwargs):

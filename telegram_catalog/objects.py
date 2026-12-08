@@ -1,6 +1,15 @@
 """Игровые объекты. Границы уровней включительные, prim задан в процентах."""
 
 BEGOVOY_PHOTO = "photos/dom_na_begovoy.jpg"
+BELART_PHOTO = (
+    "https://cdn.spbguru.ru/uploads/news/"
+    "sdana-pervaya-ocheredy-zhk-belart_l.jpg"
+)
+EP2D_PHOTO = (
+    "https://sdelanounas.ru/i/d/3/d/f_"
+    "d3d3LnRtaG9sZGluZy5ydS91cGxvYWQvaWJsb2NrLzJlNC8yZTQyN2M3MTJmM2Q4"
+    "MDA4YTI0OTU1ZGI4NDc5N2UxOC5qcGc%3D.jpeg"
+)
 
 ROOFS = [
     {
@@ -259,10 +268,7 @@ ROOFS = [
         "xp": 20,
         "min_level": 1,
         "last_level": 4,
-        "photo": (
-            "https://www.bsn.ru/img/uploads/big/81/"
-            "81c7bf99c2bf191d73e2d258ff8905f6.jpg"
-        ),
+        "photo": BELART_PHOTO,
     },
     {
         "name": "ЖК «Аврора»",
@@ -580,11 +586,7 @@ TRAINS = [
         "xp": 14,
         "min_level": 0,
         "last_level": 5,
-        "photo": (
-            "https://sdelanounas.ru/i/d/3/d/f_"
-            "d3d3LnRtaG9sZGluZy5ydS91cGxvYWQvaWJsb2NrLzJlNC8yZTQyN2M3MTJmM2Q4"
-            "MDA4YTI0OTU1ZGI4NDc5N2UxOC5qcGc%3D.jpeg"
-        ),
+        "photo": EP2D_PHOTO,
     },
     {
         "name": "Финист",

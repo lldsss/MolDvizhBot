@@ -9,7 +9,7 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import CallbackQuery, Message
 
 from bot import keyboards as kb
-from bot.media import PHOTO_CREDITS, telegram_photo
+from bot.media import PHOTO_CREDITS, resolve_catalog_photo
 from database import requests as rq
 from database.base import OBJECT_TABLES
 
@@ -116,7 +116,7 @@ async def photo(message: Message, state: FSMContext) -> None:
         f"⭐ Уровни <b>{draft['min_level']}–{draft['last_level']}</b>\n\n"
         "Проверьте карточку и нажмите «Сохранить»."
     )
-    image = telegram_photo(picture)
+    image = await resolve_catalog_photo(picture)
     if picture and image is None:
         await message.answer(
             "Файл отсутствует. Пришлите фото или «без фото».",

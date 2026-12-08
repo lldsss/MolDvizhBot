@@ -12,7 +12,7 @@ from unittest.mock import patch
 from database import base, purchases
 from database import requests as game
 from database.base import base_run
-from telegram_catalog.objects import BEGOVOY_PHOTO
+from telegram_catalog.objects import BEGOVOY_PHOTO, BELART_PHOTO, EP2D_PHOTO
 
 
 class GameTests(unittest.IsolatedAsyncioTestCase):
@@ -24,6 +24,23 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     def execute(self, query, *parameters):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             return conn.execute(query, parameters).fetchall()
+
+    async def test_photo_migration_replaces_old_catalog_links(self):
+        await base_run()
+        self.execute(
+            "UPDATE objects_ride SET photo = ? WHERE name = ?",
+            base.LEGACY_EP2D_PHOTO, "ЭП2Д",
+        )
+        self.execute(
+            "UPDATE objects_roof SET photo = ? WHERE name = ?",
+            "https://www.bsn.ru/img/uploads/big/81/"
+            "81c7bf99c2bf191d73e2d258ff8905f6.jpg", "ЖК «БелАрт»",
+        )
+        await base_run()
+        train = await game.get_object("ride", "ЭП2Д")
+        self.assertEqual(train["photo"], EP2D_PHOTO)
+        belart = await game.get_object("roof", "ЖК «БелАрт»")
+        self.assertEqual(belart["photo"], BELART_PHOTO)
 
     async def test_begovoy_photo_migration_preserves_card_edits(self):
         name = "ЖК Дом на Беговой"
