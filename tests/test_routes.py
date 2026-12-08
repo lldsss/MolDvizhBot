@@ -291,16 +291,23 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             await commands.register_commands(self.bot)
         menus = [call.args[1] for call in self.api.await_args_list]
         self.assertTrue(all(isinstance(menu, SetMyCommands) for menu in menus))
-        self.assertEqual([menu.scope.type for menu in menus],
-                         ["default", "all_private_chats", "chat", "chat"])
-        self.assertIn("roof", [c.command for c in menus[0].commands])
-        self.assertIn("buy", [c.command for c in menus[1].commands])
-        self.assertNotIn("admin", [c.command for c in menus[0].commands])
-        self.assertNotIn("admin", [c.command for c in menus[1].commands])
-        self.assertEqual([menu.scope.chat_id for menu in menus[2:]],
-                         list(admins))
-        for menu in menus[2:]:
-            self.assertIn("admin", [c.command for c in menu.commands])
+        for language in ("", "ru"):
+            scopes = [menu.scope.type for menu in menus
+                      if menu.language_code == language]
+            self.assertEqual(scopes, [
+                "default", "all_group_chats", "all_chat_administrators",
+                "all_private_chats", "chat", "chat",
+            ])
+        for menu in menus:
+            names = [entry.command for entry in menu.commands]
+            self.assertIn("buy", names)
+            self.assertEqual("admin" in names, menu.scope.type == "chat")
+            if menu.scope.type == "chat":
+                self.assertIn(menu.scope.chat_id, admins)
+                self.assertNotIn("roof", names)
+            elif menu.scope.type != "all_private_chats":
+                self.assertIn("collection", names)
+                self.assertIn("roof", names)
 
     async def test_admin_list_grants_panel_access_to_both_accounts(self):
         other = ADMIN + 1

@@ -6,6 +6,8 @@ from aiogram import Bot
 from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     BotCommand,
+    BotCommandScopeAllChatAdministrators,
+    BotCommandScopeAllGroupChats,
     BotCommandScopeAllPrivateChats,
     BotCommandScopeChat,
     BotCommandScopeDefault,
@@ -38,6 +40,8 @@ PRIVATE_COMMANDS = [GROUP_COMMANDS[0], *SHOP_COMMANDS]
 async def register_commands(bot: Bot) -> None:
     menus = [
         (BotCommandScopeDefault(), GROUP_COMMANDS),
+        (BotCommandScopeAllGroupChats(), GROUP_COMMANDS),
+        (BotCommandScopeAllChatAdministrators(), GROUP_COMMANDS),
         (BotCommandScopeAllPrivateChats(), PRIVATE_COMMANDS),
     ]
     admin_menu = [
@@ -46,9 +50,22 @@ async def register_commands(bot: Bot) -> None:
     ]
     for admin_id in ADMIN_IDS:
         menus.append((BotCommandScopeChat(chat_id=admin_id), admin_menu))
+    updated = 0
     for scope, commands in menus:
-        try:
-            await bot.set_my_commands(commands, scope=scope)
-        except TelegramAPIError as error:
-            logger.warning("Не удалось установить команды %s (%s)",
-                           scope.type, type(error).__name__)
+        # A Russian-language list takes precedence over a language-neutral
+        # list in the same scope, even if it was set by an earlier release.
+        for language in ("", "ru"):
+            try:
+                await bot.set_my_commands(
+                    commands, scope=scope, language_code=language
+                )
+            except TelegramAPIError as error:
+                logger.warning(
+                    "Не удалось обновить команды в меню %s (%s, %s)",
+                    scope.type, language or "по умолчанию",
+                    type(error).__name__,
+                )
+            else:
+                updated += 1
+    logger.info("Обновлено списков команд Telegram: %s из %s",
+                updated, 2 * len(menus))
