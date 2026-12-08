@@ -1,12 +1,12 @@
 from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
-from bot.config import CHANNEL_URL
+from bot.config import CHANNEL_NAME, CHANNEL_URL
 
 channels = InlineKeyboardMarkup(
     inline_keyboard=[
         [
             InlineKeyboardButton(
-                text="Канал разработчика",
+                text=CHANNEL_NAME,
                 url=CHANNEL_URL,
             ),
         ]
@@ -41,6 +41,7 @@ PROMOS = ("‹ К промокодам", "admin_promos")
 admin_panel = menu(
     [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
     [("🛠 Редактор объектов", "admin_objects"), ("ℹ️ Версия", "admin_version")],
+    [("📣 Каналы спонсоров", "sponsors:list:0")],
 )
 promo_panel = menu(
     [("Создать промокод", "promo_new")],

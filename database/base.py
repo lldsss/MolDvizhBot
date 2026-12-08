@@ -26,6 +26,23 @@ OBJECT_TABLES = {
 
 SCHEMA = (
     """
+    CREATE TABLE IF NOT EXISTS sponsor_channels (
+        chat_id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS star_orders (
+        payload TEXT PRIMARY KEY NOT NULL, user_id INTEGER NOT NULL,
+        item TEXT NOT NULL, amount INTEGER NOT NULL,
+        checkout_id TEXT, checkout_at INTEGER, charge_id TEXT UNIQUE,
+        active_until INTEGER, refunded INTEGER NOT NULL DEFAULT 0
+    )
+    """,
+    """
+    CREATE INDEX IF NOT EXISTS idx_star_orders_user_item
+    ON star_orders (user_id, item, active_until)
+    """,
+    """
     CREATE TABLE IF NOT EXISTS discoveries (
         user_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL,
         PRIMARY KEY (user_id, category, name)
@@ -93,25 +110,25 @@ def _database_path() -> Path:
     return PROJECT_DIR / "db.sqlite3"
 
 
-def _run_transaction(function, write, args, kwargs):
+def _run_transaction(function, write, timeout, args, kwargs):
     # Opening an existing file avoids creating an empty, public database
     # when initialization was skipped or a configured path has changed.
     uri = _database_path().resolve().as_uri() + "?mode=rw"
-    with closing(sqlite3.connect(uri, uri=True, timeout=15)) as connection:
-        connection.row_factory = sqlite3.Row
-        with connection:
+    with closing(sqlite3.connect(uri, uri=True, timeout=timeout)) as conn:
+        conn.row_factory = sqlite3.Row
+        with conn:
             # Reserve the write lock before reading balances or cooldowns.
-            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
-            return function(connection, *args, **kwargs)
+            conn.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            return function(conn, *args, **kwargs)
 
 
-def transaction(*, write=False):
+def transaction(*, write=False, timeout=15):
     """Run the entire operation on a worker thread with one connection."""
     def decorate(function):
         @wraps(function)
         async def run(*args, **kwargs):
             return await asyncio.to_thread(
-                _run_transaction, function, write, args, kwargs
+                _run_transaction, function, write, timeout, args, kwargs
             )
 
         return run

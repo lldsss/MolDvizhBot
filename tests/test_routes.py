@@ -15,10 +15,13 @@ from aiogram.exceptions import (
 )
 from aiogram.methods import (
     AnswerCallbackQuery,
+    AnswerPreCheckoutQuery,
     EditMessageText,
     GetChatMember,
+    SendInvoice,
     SendMessage,
     SendPhoto,
+    SetMyCommands,
 )
 from aiogram.types import (
     ChatMemberBanned,
@@ -30,8 +33,9 @@ from aiogram.types import (
     User,
 )
 
-from bot import handlers
+from bot import commands, handlers, shop
 from bot.media import telegram_photo
+from database import purchases, sponsors
 from database import requests as game
 from database.base import base_run
 from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
@@ -53,6 +57,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         db_path = str(Path(directory) / "game.sqlite3")
         self.enterContext(patch.dict(os.environ, BOT_DB_PATH=db_path))
         self.enterContext(patch.object(handlers, "ADMIN_ID", ADMIN))
+        self.enterContext(patch.object(shop, "ADMIN_ID", ADMIN))
         self.api = AsyncMock(side_effect=self.telegram_reply)
         self.bot = Bot(token="1:offline", session=self.api)
         self.member_type = ChatMemberMember
@@ -226,6 +231,103 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             stats = await game.get_user_data(player)
             self.assertGreater(stats["last_laz_time"], 0)
 
+    async def test_sponsors_are_editable_and_checked_independently(self):
+        sponsor_id = -1001234567890
+        await self.callback("sponsors:add:0", player=ADMIN, chat=ADMIN)
+        await self.command(
+            f"{sponsor_id} https://t.me/only_example Наш спонсор",
+            ADMIN, ADMIN,
+        )
+        self.assertEqual(await sponsors.list_channels(), [
+            (sponsor_id, "Наш спонсор", "https://t.me/only_example"),
+        ])
+
+        def verify(bot, method, **kwargs):
+            if isinstance(method, GetChatMember):
+                if method.chat_id != sponsor_id:
+                    raise TelegramBadRequest(method, "Channel unavailable")
+                return ChatMemberLeft.model_construct(
+                    user=User(id=PLAYER, first_name=NAME, is_bot=False)
+                )
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = verify
+        with self.assertLogs("bot.handlers", level="WARNING"):
+            calls = await self.command("/roof")
+        notice = next(c for c in calls if isinstance(c, SendMessage))
+        self.assertEqual(notice.reply_markup.inline_keyboard[0][0].text,
+                         "Наш спонсор")
+        self.assertIsNone(await game.get_user_data(PLAYER))
+        await self.callback(f"sponsors:remove:{sponsor_id}")
+        self.assertEqual(len(await sponsors.list_channels()), 1)
+        await self.callback(f"sponsors:remove:{sponsor_id}", player=ADMIN,
+                            chat=ADMIN)
+        self.assertEqual(await sponsors.list_channels(), [])
+
+    async def test_menus_are_installed_with_admin_only_in_private_scope(self):
+        with patch.object(commands, "ADMIN_ID", ADMIN):
+            await commands.register_commands(self.bot)
+        menus = [call.args[1] for call in self.api.await_args_list]
+        self.assertTrue(all(isinstance(menu, SetMyCommands) for menu in menus))
+        self.assertEqual([menu.scope.type for menu in menus],
+                         ["default", "all_private_chats", "chat"])
+        self.assertIn("roof", [c.command for c in menus[0].commands])
+        self.assertIn("buy", [c.command for c in menus[1].commands])
+        self.assertNotIn("admin", [c.command for c in menus[0].commands])
+        self.assertNotIn("admin", [c.command for c in menus[1].commands])
+        self.assertIn("admin", [c.command for c in menus[2].commands])
+        self.assertEqual(menus[2].scope.chat_id, ADMIN)
+
+    async def test_stars_invoice_and_successful_payment(self):
+        calls = await self.command("/start shop", PLAYER, PLAYER)
+        overview = next(c for c in calls if isinstance(c, SendMessage))
+        self.assertEqual(len(overview.reply_markup.inline_keyboard), 6)
+        backpack = overview.reply_markup.inline_keyboard[1][0]
+        self.assertIn("Рюкзак", backpack.text)
+        calls = await self.callback(
+            backpack.callback_data, PLAYER, chat=PLAYER
+        )
+        offer = next(c for c in calls if isinstance(c, SendMessage))
+        confirm = offer.reply_markup.inline_keyboard[0][0].callback_data
+        calls = await self.callback(confirm, PLAYER, chat=PLAYER)
+        invoice = next(c for c in calls if isinstance(c, SendInvoice))
+        self.assertEqual(invoice.currency, "XTR")
+        self.assertEqual(invoice.prices[0].amount, 10)
+
+        sender = {"id": PLAYER, "first_name": NAME, "is_bot": False}
+        query = {"id": "checkout", "from": sender, "currency": "XTR",
+                 "invoice_payload": invoice.payload, "total_amount": 11}
+        calls = await self.send_update(pre_checkout_query=query)
+        answer = next(
+            c for c in calls if isinstance(c, AnswerPreCheckoutQuery)
+        )
+        self.assertFalse(answer.ok)
+        query["total_amount"] = 10
+        calls = await self.send_update(pre_checkout_query=query)
+        answer = next(
+            c for c in calls if isinstance(c, AnswerPreCheckoutQuery)
+        )
+        self.assertTrue(answer.ok)
+        self.assertEqual(await purchases.get_active_items(PLAYER), {})
+
+        message = self.make_message(PLAYER, PLAYER, "")
+        del message["text"]
+        payment = {"currency": "XTR", "total_amount": 10,
+                   "invoice_payload": invoice.payload,
+                   "telegram_payment_charge_id": "test-charge",
+                   "provider_payment_charge_id": ""}
+        message["successful_payment"] = payment
+        await self.send_update(message=message)
+        active = await purchases.get_active_items(PLAYER)
+        self.assertIn("backpack", active)
+        await self.send_update(message=message)
+        self.assertEqual(await purchases.get_active_items(PLAYER), active)
+
+        del message["successful_payment"]
+        message["refunded_payment"] = payment
+        await self.send_update(message=message)
+        self.assertEqual(await purchases.get_active_items(PLAYER), {})
+
     async def test_old_admin_commands_are_removed(self):
         for command in (
             "/event", "/object", "/add_promo BONUS 2 10",
@@ -243,7 +345,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         buttons = {button.callback_data for row in menu.inline_keyboard
                    for button in row}
         self.assertEqual(buttons, {"admin_promos", "event_parameters",
-                                   "admin_objects", "admin_version"})
+                                   "admin_objects", "admin_version",
+                                   "sponsors:list:0"})
         calls = await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
         self.assertTrue(any(isinstance(c, EditMessageText) for c in calls))
 

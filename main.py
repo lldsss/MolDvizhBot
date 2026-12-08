@@ -10,6 +10,7 @@ from aiogram import Bot, Dispatcher
 from aiogram.fsm.storage.base import BaseEventIsolation, StorageKey
 from aiogram.fsm.storage.memory import MemoryStorage
 
+from bot.commands import register_commands
 from bot.config import ADMIN_ID
 from bot.handlers import router
 from database.base import base_run
@@ -47,6 +48,7 @@ async def main() -> None:
 
     async with Bot(token=token) as bot:
         await base_run()
+        await register_commands(bot)
         dispatcher = Dispatcher(
             storage=EventEditorStorage(),
             events_isolation=EventEditorIsolation(),

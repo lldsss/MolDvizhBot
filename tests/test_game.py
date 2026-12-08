@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from database import base
+from database import base, purchases
 from database import requests as game
 from database.base import base_run
 from telegram_catalog.objects import BEGOVOY_PHOTO
@@ -52,6 +52,23 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                     await game.get_object("roof", name),
                     {**original, "photo": expected, "xp": 72},
                 )
+
+    async def test_paid_cooldown_bonus_applies_and_expires(self):
+        await base_run()
+        await game.user_register(1, "Игрок")
+        now = 100_000
+        with patch.object(purchases, "time", return_value=now):
+            order = await purchases.create_order(1, "backpack")
+            self.assertTrue(await purchases.approve_checkout(
+                order, 1, "XTR", 10, "checkout"
+            ))
+            await purchases.settle_order(order, 1, "XTR", 10, "charge")
+        with patch.object(game, "time", return_value=now):
+            await game.play_action(1, "roof")
+            self.assertEqual(await game.play_action(1, "roof"), 3300)
+        with patch.object(game, "time", return_value=now + 86400):
+            await game.play_action(1, "roof")
+            self.assertEqual(await game.play_action(1, "roof"), 3600)
 
     async def test_persistent_storage_and_restart(self):
         with patch.object(base, "PROJECT_DIR", Path("/app")):

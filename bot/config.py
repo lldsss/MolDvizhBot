@@ -24,6 +24,7 @@ LEVEL_CD = 180
 LEVEL_PRIM = 5
 CHANNEL_ID = -1003041436132
 CHANNEL_URL = "https://t.me/rooferskiybotchannel"
+CHANNEL_NAME = "Канал разработчика"
 
 
 ACTIONS = {
@@ -75,11 +76,4 @@ LEVELS = [
     {"level": 8, "xp": 800, "object": "ЖК Дом на Беговой"},
     {"level": 9, "xp": 900, "object": "ЖК Дом на Беговой"},
     {"level": 10, "xp": 1000, "object": "ЖК Дом на Беговой"},
-]
-
-STANDARD_ITEMS = [
-    {"name": "болторез", "price": 20, "cd": 20, "prim": 0, "level": 0},
-    {"name": "болгарка", "price": 40, "cd": 40, "prim": 0, "level": 0},
-    {"name": "балаклава", "price": 20, "cd": 0, "prim": 20, "level": 0},
-    {"name": "листик с залазами", "price": 15, "cd": 0, "prim": 0, "level": 2},
 ]

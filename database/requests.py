@@ -6,7 +6,9 @@ from random import choice, random
 from time import time
 
 from bot.config import COOLDOWN, LEVEL_CD, LEVEL_PRIM
+from bot.items import SHOP_ITEMS
 from database.base import OBJECT_TABLES, transaction
+from database.purchases import active_items
 
 MAX_INPUT_NUMBER = 2**31 - 1
 SCORE_NAMES = {
@@ -163,8 +165,14 @@ def play_action(
     level = user["level"]
     active = event["activated"]
     event_cd = max(0, event["cd"]) if active else 0
-    cooldown = max(COOLDOWN - LEVEL_CD * level - event_cd, 600)
     now = round(time())
+    items = [
+        SHOP_ITEMS[key]
+        for key in active_items(connection, tg_id, now)
+        if key in SHOP_ITEMS
+    ]
+    item_cd = sum(item.cooldown for item in items)
+    cooldown = max(COOLDOWN - LEVEL_CD * level - event_cd - item_cd, 600)
     remaining = user["last_laz_time"] + cooldown - now
     if remaining > 0 and user["last_laz_time"]:
         return remaining
@@ -175,24 +183,29 @@ def play_action(
             "SELECT MAX(level) FROM levels"
         ).fetchone()[0]
         effective_level = max(level, min(level + event["level"], highest))
-    obj = connection.execute(
-        f"""
-        SELECT name, prim, xp, photo FROM {table}
-        WHERE name != '' AND (
-            ? BETWEEN min_level AND last_level
-            OR (? BETWEEN min_level AND last_level AND name = (
-                SELECT object FROM levels WHERE level = ?
-            ))
-        )
-        ORDER BY RANDOM() LIMIT 1
-        """,
-        (effective_level, level, level + 1),
-    ).fetchone()
+    boosted_level = effective_level + sum(item.level for item in items)
+    for selection in dict.fromkeys((boosted_level, effective_level)):
+        obj = connection.execute(
+            f"""
+            SELECT name, prim, xp, photo FROM {table}
+            WHERE name != '' AND (
+                ? BETWEEN min_level AND last_level
+                OR (? BETWEEN min_level AND last_level AND name = (
+                    SELECT object FROM levels WHERE level = ?
+                ))
+            )
+            ORDER BY RANDOM() LIMIT 1
+            """,
+            (selection, level, level + 1),
+        ).fetchone()
+        if obj:
+            break
     if obj is None:
         return None
 
     event_bonus = max(0, event["prim"]) if active else 0
     risk = obj["prim"] - LEVEL_PRIM * level - event_bonus
+    risk -= sum(item.risk for item in items)
     failed = random() < risk / 100
     xp = -obj["xp"] // 2 if failed else obj["xp"]
     connection.execute(

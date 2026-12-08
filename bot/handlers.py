@@ -20,16 +20,25 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     ChatMemberRestricted,
+    InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
     User,
 )
 
 from bot import keyboards as kb
-from bot import object_editor, promo_editor
-from bot.config import ACTIONS, ADMIN_ID, BOT_VERSION, CHANNEL_ID
+from bot import object_editor, promo_editor, shop, sponsors
+from bot.config import (
+    ACTIONS,
+    ADMIN_ID,
+    BOT_VERSION,
+    CHANNEL_ID,
+    CHANNEL_NAME,
+    CHANNEL_URL,
+)
 from bot.media import PHOTO_CREDITS, telegram_photo
 from database import requests as rq
+from database import sponsors as sponsor_records
 
 router = Router()
 logger = logging.getLogger(__name__)
@@ -101,30 +110,31 @@ async def check_player_access(
     if welcome:
         return True
 
-    try:
-        member = await message.bot.get_chat_member(CHANNEL_ID, player.id)
-    except TelegramAPIError as error:
-        logger.warning(
-            "Канал %s: пропускаем проверку подписки (%s)",
-            CHANNEL_ID,
-            type(error).__name__,
+    channels = [(CHANNEL_ID, CHANNEL_NAME, CHANNEL_URL)]
+    channels.extend(await sponsor_records.list_channels())
+    missing = []
+    for channel_id, name, url in channels:
+        try:
+            member = await message.bot.get_chat_member(channel_id, player.id)
+        except TelegramAPIError as error:
+            logger.warning(
+                "Канал %s: пропускаем проверку подписки (%s)",
+                channel_id, type(error).__name__,
+            )
+            continue
+        if (
+            member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED)
+            or (isinstance(member, ChatMemberRestricted)
+                and not member.is_member)
+        ):
+            missing.append([InlineKeyboardButton(text=name, url=url)])
+    if missing:
+        await message.reply(
+            "📢 Подпишись на указанные каналы и повтори команду.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=missing[:12]),
         )
-        return True
-
-    if member.status in (
-        ChatMemberStatus.MEMBER,
-        ChatMemberStatus.ADMINISTRATOR,
-        ChatMemberStatus.CREATOR,
-    ) or (isinstance(member, ChatMemberRestricted) and member.is_member):
-        return True
-
-    await message.reply(
-        "📢 Подпишись на <b>канал разработчика</b> "
-        "и повтори команду, чтобы играть.",
-        reply_markup=kb.channels,
-        parse_mode="HTML",
-    )
-    return False
+        return False
+    return True
 
 
 async def prepare_player(
@@ -176,7 +186,10 @@ def format_xp_word(value: int) -> str:
 
 
 @router.message(CommandStart())
-async def command_start(message: Message) -> None:
+async def command_start(message: Message, command: CommandObject) -> None:
+    if command.args == "shop":
+        await shop.show_shop(message)
+        return
     player = await prepare_player(message, welcome=True)
     if player is None:
         return
@@ -192,8 +205,9 @@ async def command_start(message: Message) -> None:
         "📖 /collection — находки\n"
         "⭐ /level — до повышения\n"
         "🏆 /top — рейтинги\n"
-        "🎟 /promo — ввести промокод\n\n"
-        "📢 Для игры подпишись на канал разработчика.",
+        "🎟 /promo — ввести промокод\n"
+        "🛍 /buy — магазин усилений\n\n"
+        "📢 Для игры подпишись на обязательные каналы.",
         parse_mode="HTML",
         reply_markup=kb.channels,
     )
@@ -407,6 +421,29 @@ async def promo_button(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Только для администратора", show_alert=True)
         return
     await promo_editor.handle_button(callback, state)
+
+
+@router.callback_query(sponsors.SponsorPanel.filter())
+async def sponsor_panel(
+    callback: CallbackQuery, callback_data: sponsors.SponsorPanel,
+    state: FSMContext,
+) -> None:
+    if callback.from_user.id != ADMIN_ID:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    message = callback.message
+    if not isinstance(message, Message):
+        await callback.answer("Открой /admin ещё раз.", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    if callback_data.action == "add":
+        await sponsors.begin(message, state)
+    elif callback_data.action == "remove":
+        await sponsor_records.delete_channel(callback_data.value)
+        await sponsors.show(message)
+    elif callback_data.action == "list":
+        await sponsors.show(message, callback_data.value)
 
 
 @router.callback_query(F.data == "admin_version")
@@ -674,6 +711,15 @@ async def save_object(callback: CallbackQuery, state: FSMContext) -> None:
     await object_editor.confirm(callback, state)
 
 
+router.message.register(shop.show_shop, Command("buy"))
+router.message.register(shop.payment_support, Command("paysupport"))
+router.message.register(shop.payment_terms, Command("terms"))
+router.message.register(shop.successful_payment, F.successful_payment)
+router.message.register(shop.refunded_payment, F.refunded_payment)
+router.callback_query.register(shop.shop_button, shop.ShopAction.filter())
+router.pre_checkout_query.register(shop.pre_checkout)
+router.message.register(sponsors.enter_channel, sponsors.SponsorEdit.channel,
+                        is_admin)
 router.message.register(promo_editor.enter_code, promo_editor.Promo.code,
                         is_admin)
 router.message.register(promo_editor.enter_number,
