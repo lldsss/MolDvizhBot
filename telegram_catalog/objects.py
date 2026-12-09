@@ -3,6 +3,7 @@
 from telegram_catalog.rooferskiy import ROOFERSKIY_ROOFS
 
 BEGOVOY_PHOTO = "photos/dom_na_begovoy.jpg"
+VOKZAL_1853_PHOTO = "photos/vokzal_1853.jpg"
 BELART_PHOTO = (
     "https://cdn.spbguru.ru/uploads/news/"
     "sdana-pervaya-ocheredy-zhk-belart_l.jpg"
@@ -451,10 +452,7 @@ ROOFS = [
         "xp": 12,
         "min_level": 0,
         "last_level": 3,
-        "photo": (
-            "https://4traveler.me/sites/default/files/user_images/travel/"
-            "St.pt/2024/spb_varshav/DSC05823.jpg"
-        ),
+        "photo": VOKZAL_1853_PHOTO,
     },
     {
         "name": "Смольный собор",

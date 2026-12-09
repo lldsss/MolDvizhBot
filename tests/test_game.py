@@ -12,7 +12,9 @@ from unittest.mock import patch
 from database import base, purchases
 from database import requests as game
 from database.base import base_run
-from telegram_catalog.objects import BEGOVOY_PHOTO, BELART_PHOTO, EP2D_PHOTO
+from telegram_catalog.objects import (
+    BEGOVOY_PHOTO, BELART_PHOTO, EP2D_PHOTO, VOKZAL_1853_PHOTO,
+)
 
 
 class GameTests(unittest.IsolatedAsyncioTestCase):
@@ -68,6 +70,27 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                 self.assertEqual(
                     await game.get_object("roof", name),
                     {**original, "photo": expected, "xp": 72},
+                )
+
+    async def test_vokzal_photo_migration_preserves_custom_photo_and_points(self):
+        name = "Vokzal 1853"
+        await base_run()
+        original = await game.get_object("roof", name)
+        self.assertEqual(original["photo"], VOKZAL_1853_PHOTO)
+        for photo, expected in (
+            (base.LEGACY_VOKZAL_1853_PHOTO, VOKZAL_1853_PHOTO),
+            ("", VOKZAL_1853_PHOTO),
+            ("uploaded-file-id", "uploaded-file-id"),
+        ):
+            with self.subTest(photo=photo):
+                self.execute(
+                    "UPDATE objects_roof SET photo = ?, xp = 21 WHERE name = ?",
+                    photo, name,
+                )
+                await base_run()
+                self.assertEqual(
+                    await game.get_object("roof", name),
+                    {**original, "photo": expected, "xp": 21},
                 )
 
     async def test_paid_cooldown_bonus_applies_and_expires(self):

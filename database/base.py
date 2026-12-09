@@ -17,6 +17,7 @@ from telegram_catalog.objects import (
     ROOFS,
     SHELTERS,
     TRAINS,
+    VOKZAL_1853_PHOTO,
 )
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
@@ -27,6 +28,10 @@ EP2D_THUMBNAIL = quote(
 LEGACY_EP2D_PHOTO = (
     "https://upload.wikimedia.org/wikipedia/commons/thumb/2/2b/"
     f"{EP2D_THUMBNAIL}/1200px-{EP2D_THUMBNAIL}"
+)
+LEGACY_VOKZAL_1853_PHOTO = (
+    "https://4traveler.me/sites/default/files/user_images/travel/"
+    "St.pt/2024/spb_varshav/DSC05823.jpg"
 )
 OBJECT_TABLES = {
     "roof": "objects_roof",
@@ -224,7 +229,7 @@ def _initialize(connection) -> None:
     ):
         _initialize_catalog(connection, category, objects)
 
-    # Replace the two shipped URLs while preserving administrator uploads.
+    # Update catalog defaults while preserving administrator uploads.
     connection.execute(
         """
         UPDATE objects_roof SET photo = ?
@@ -243,6 +248,10 @@ def _initialize(connection) -> None:
     connection.execute(
         "UPDATE objects_ride SET photo = ? WHERE name = ? AND photo = ?",
         (EP2D_PHOTO, "ЭП2Д", LEGACY_EP2D_PHOTO),
+    )
+    connection.execute(
+        "UPDATE objects_roof SET photo = ? WHERE name = ? AND photo IN (?, '')",
+        (VOKZAL_1853_PHOTO, "Vokzal 1853", LEGACY_VOKZAL_1853_PHOTO),
     )
     connection.execute(
         "UPDATE objects_roof SET photo = ? WHERE name = ? AND photo = ?",

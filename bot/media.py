@@ -25,6 +25,7 @@ from telegram_catalog.objects import (
     ROOFS,
     SHELTERS,
     TRAINS,
+    VOKZAL_1853_PHOTO,
 )
 
 logger = logging.getLogger(__name__)
@@ -123,6 +124,12 @@ async def reply_with_catalog_photo(
 ) -> bool:
     if not source:
         return False
+    if source == VOKZAL_1853_PHOTO:
+        caption += (
+            '\n📷 <a href="https://commons.wikimedia.org/wiki/File:'
+            'Варшавский_вокзал_в_Санкт-Петербурге_2023_01.jpg">Никонико962</a>'
+            ' · CC BY-SA 4.0'
+        )
 
     key = (message.bot, source)
     file_id = _file_ids.get(key)

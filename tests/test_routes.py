@@ -148,7 +148,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         counts = await game.collection_counts(PLAYER)
         self.assertEqual(sum(total for _, total in counts.values()), 142)
         files = [r["photo"] for r in items if r["photo"].startswith("photos/")]
-        self.assertEqual(len(files), 33)
+        self.assertEqual(len(files), 34)
         with tempfile.TemporaryDirectory() as workdir, chdir(workdir):
             for filename in files:
                 with self.subTest(filename=filename):
@@ -216,6 +216,19 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("ЖК Дом на Беговой", photo.caption)
         self.assertNotIn("<a ", photo.caption)
         self.assertNotIn("📷", photo.caption)
+
+    async def test_vokzal_roof_uploads_the_bundled_photo(self):
+        def find_vokzal(roofs, target):
+            return next(roof for roof in roofs if roof["name"] == "Vokzal 1853")
+
+        with patch.object(game, "_select_roof", side_effect=find_vokzal):
+            calls = await self.command("/roof")
+        photo = next(call for call in calls if isinstance(call, SendPhoto))
+        self.assertIsInstance(photo.photo, FSInputFile)
+        self.assertEqual(photo.photo.filename, "vokzal_1853.jpg")
+        self.assertIn("Vokzal 1853", photo.caption)
+        self.assertIn("Никонико962", photo.caption)
+        self.download_photo.assert_not_awaited()
 
     async def test_rejected_photo_keeps_reward_and_sends_result(self):
         def reject_photo(bot, method, **kwargs):

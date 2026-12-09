@@ -158,9 +158,13 @@ export BOT_TOKEN BOT_ADMIN_ID
 [Оригинал на Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Moscow,_closeup_of_the_Dom_na_Begovoy_building_(19187645991).jpg)
 и [лицензия CC BY 2.0](https://creativecommons.org/licenses/by/2.0/).
 
+Фотография Vokzal 1853 сделана Никонико962 и уменьшена для каталога.
+[Оригинал на Wikimedia Commons](https://commons.wikimedia.org/wiki/File:Варшавский_вокзал_в_Санкт-Петербурге_2023_01.jpg)
+и [лицензия CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/).
+
 ## Развёртывание на Linux с systemd и tmux
 
-Архив содержит приложение, тесты, 86 игровых карточек и 33 фотографии.
+Архив содержит приложение, тесты, 142 игровые карточки и 34 фотографии.
 Остальные фото бот скачивает с сайтов каталога и отправляет как JPEG.
 Если фото получить не удалось, результат вылазки приходит текстом. Для long
 polling серверу нужен исходящий HTTPS-доступ к Telegram, а для скачивания
