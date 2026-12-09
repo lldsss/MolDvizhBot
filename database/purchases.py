@@ -9,6 +9,35 @@ from database.base import transaction
 CHECKOUT_WINDOW = 600
 
 
+class ShopPriceChanged(Exception):
+    """The price on the confirmation button is no longer current."""
+
+
+def _discounts(connection) -> dict[str, int]:
+    return dict(connection.execute("SELECT item, percent FROM shop_discounts"))
+
+
+@transaction()
+def get_discounts(connection) -> dict[str, int]:
+    return _discounts(connection)
+
+
+@transaction(write=True)
+def set_discount(connection, item_key: str, percent: int) -> None:
+    if item_key not in SHOP_ITEMS or type(percent) is not int or not 0 <= percent <= 99:
+        raise ValueError("Укажите предмет и скидку от 0 до 99%")
+    if percent == 0:
+        connection.execute("DELETE FROM shop_discounts WHERE item = ?", (item_key,))
+        return
+    connection.execute(
+        """
+        INSERT INTO shop_discounts (item, percent) VALUES (?, ?)
+        ON CONFLICT(item) DO UPDATE SET percent = excluded.percent
+        """,
+        (item_key, percent),
+    )
+
+
 def active_items(connection, user_id: int, now: int) -> dict[str, int]:
     rows = connection.execute(
         """
@@ -26,12 +55,24 @@ def get_active_items(connection, user_id: int) -> dict[str, int]:
     return active_items(connection, user_id, int(time()))
 
 
+@transaction()
+def shop_state(connection, user_id: int) -> tuple[dict[str, int], dict[str, int]]:
+    return active_items(connection, user_id, int(time())), _discounts(connection)
+
+
 @transaction(write=True)
-def create_order(connection, user_id: int, item_key: str) -> str | None:
+def create_order(
+    connection, user_id: int, item_key: str, expected_amount: int | None = None,
+) -> str | None:
     now = int(time())
     if item_key in active_items(connection, user_id, now):
         return None
-    amount = SHOP_ITEMS[item_key].price
+    discount = connection.execute(
+        "SELECT percent FROM shop_discounts WHERE item = ?", (item_key,)
+    ).fetchone()
+    amount = SHOP_ITEMS[item_key].price_with_discount(discount[0] if discount else 0)
+    if expected_amount is not None and expected_amount != amount:
+        raise ShopPriceChanged
     draft = connection.execute(
         """
         SELECT payload FROM star_orders
@@ -71,8 +112,8 @@ def approve_checkout(connection, payload, user_id, currency, amount, query_id):
     order = matching_order(connection, payload, user_id, currency, amount)
     if order is None or order["charge_id"] or order["refunded"]:
         return False
-    item = SHOP_ITEMS.get(order["item"])
-    if item is None or item.price != amount:
+    # A Telegram invoice keeps its issued price even after the shop changes.
+    if order["item"] not in SHOP_ITEMS:
         return False
     if order["checkout_id"]:
         return order["checkout_id"] == query_id

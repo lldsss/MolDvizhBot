@@ -4,7 +4,7 @@ from html import escape, unescape
 from random import choice
 
 from aiogram import Bot, F, Router
-from aiogram.enums import ChatMemberStatus, ChatType
+from aiogram.enums import ChatType
 from aiogram.exceptions import (
     TelegramAPIError,
     TelegramBadRequest,
@@ -19,8 +19,6 @@ from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
-    ChatMemberRestricted,
-    InlineKeyboardButton,
     InlineKeyboardMarkup,
     Message,
     User,
@@ -33,15 +31,11 @@ from bot.config import (
     ACTIONS,
     ADMIN_IDS,
     BOT_VERSION,
-    CHANNEL_ID,
-    CHANNEL_NAME,
-    CHANNEL_URL,
     COLLECTIONS,
 )
-from bot.media import resolve_catalog_photo
+from bot.media import reply_with_catalog_photo
 from database import activity
 from database import requests as rq
-from database import sponsors as sponsor_records
 
 router = Router()
 tracker = TrackActivity()
@@ -103,7 +97,7 @@ async def check_player_access(
     ):
         await message.answer(
             "🚫 Я работаю только в группах\n"
-            "Добавь меня в группу и подпишись на канал разработчика",
+            "Добавь меня в группу и подпишись на канал разработчиков",
             reply_markup=kb.add_group,
         )
         return False
@@ -111,31 +105,49 @@ async def check_player_access(
     if welcome:
         return True
 
-    channels = [(CHANNEL_ID, CHANNEL_NAME, CHANNEL_URL)]
-    channels.extend(await sponsor_records.list_channels())
-    missing = []
-    for channel_id, name, url in channels:
-        try:
-            member = await message.bot.get_chat_member(channel_id, player.id)
-        except TelegramAPIError as error:
-            logger.warning(
-                "Канал %s: пропускаем проверку подписки (%s)",
-                channel_id, type(error).__name__,
-            )
-            continue
-        if (
-            member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED)
-            or (isinstance(member, ChatMemberRestricted)
-                and not member.is_member)
-        ):
-            missing.append([InlineKeyboardButton(text=name, url=url)])
+    missing, _ = await sponsors.check_subscriptions(message.bot, player.id)
     if missing:
         await message.reply(
-            "📢 Подпишись на указанные каналы и повтори команду",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=missing[:12]),
+            "📢 Подпишись на эти каналы, затем нажми «Проверить подписку»",
+            reply_markup=sponsors.subscribe_buttons(missing, player.id),
         )
         return False
     return True
+
+
+@router.callback_query(sponsors.RecheckSubscription.filter())
+async def recheck_subscription(
+    callback: CallbackQuery, callback_data: sponsors.RecheckSubscription,
+) -> None:
+    message = callback.message
+    user_id = callback.from_user.id
+    if not isinstance(message, Message) or (
+        callback_data.user_id != user_id
+    ):
+        await callback.answer("Вызови игровую команду сам", show_alert=True)
+        return
+
+    missing, failed = await sponsors.check_subscriptions(
+        message.bot, user_id, refresh=True,
+    )
+    if missing:
+        await callback.answer("Остались каналы для подписки", show_alert=True)
+        keyboard = sponsors.subscribe_buttons(missing, user_id)
+        if message.reply_markup != keyboard:
+            try:
+                await message.edit_reply_markup(reply_markup=keyboard)
+            except TelegramBadRequest as error:
+                if "message is not modified" not in error.message:
+                    raise
+    elif failed:
+        await callback.answer(
+            "Telegram не подтвердил все подписки. Попробуй повторить команду",
+            show_alert=True,
+        )
+    else:
+        await callback.answer(
+            "Подписка подтверждена. Повтори команду", show_alert=True,
+        )
 
 
 async def prepare_player(
@@ -211,7 +223,9 @@ async def command_start(message: Message, command: CommandObject) -> None:
         "🛍 /buy — магазин усилений\n\n"
         "📢 Для игры подпишись на обязательные каналы",
         parse_mode="HTML",
-        reply_markup=kb.channels,
+        reply_markup=sponsors.subscribe_buttons(
+            await sponsors.required_channels(), player.id,
+        ),
     )
 
 
@@ -257,19 +271,8 @@ async def go(message: Message, command: CommandObject) -> None:
         counts = await rq.collection_counts(player.id)
         found, total = counts[action]
         caption += f"\n✨ Новый объект в коллекции! {found}/{total}\n📖 /collection"
-    picture = await resolve_catalog_photo(result["photo"])
-    if picture:
-        try:
-            await message.reply_photo(
-                picture,
-                caption=caption,
-                parse_mode="HTML",
-            )
-            return
-        except TelegramBadRequest:
-            logger.warning("Telegram отклонил фотографию объекта %s",
-                           result["name"])
-    await message.reply(caption, parse_mode="HTML")
+    if not await reply_with_catalog_photo(message, result["photo"], caption):
+        await message.reply(caption, parse_mode="HTML")
 
 
 @router.message(Command("me"))
@@ -469,7 +472,7 @@ async def sponsor_panel(
     elif callback_data.action in ("public", "id"):
         await sponsors.choose_method(message, state, callback_data.action)
     elif callback_data.action == "remove":
-        await sponsor_records.delete_channel(callback_data.value)
+        await sponsors.remove(callback_data.value)
         await sponsors.show(message)
     elif callback_data.action == "list":
         await sponsors.show(message, callback_data.value)
@@ -489,6 +492,16 @@ async def version_callback(callback: CallbackQuery) -> None:
         await callback.answer(VERSION_MESSAGE, show_alert=True)
     else:
         await callback.answer("Только для администратора", show_alert=True)
+
+
+@router.callback_query(shop.ShopDiscount.filter())
+async def shop_discount(
+    callback: CallbackQuery, callback_data: shop.ShopDiscount, state: FSMContext,
+) -> None:
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await shop.discount_button(callback, callback_data, state)
 
 
 @router.callback_query(F.data.in_(EVENT_CALLBACKS))
@@ -764,6 +777,7 @@ router.message.register(shop.payment_support, Command("paysupport"))
 router.message.register(shop.payment_terms, Command("terms"))
 router.message.register(shop.successful_payment, F.successful_payment)
 router.message.register(shop.refunded_payment, F.refunded_payment)
+router.message.register(shop.enter_discount, shop.DiscountEdit.percent, is_admin)
 router.callback_query.register(shop.shop_button, shop.ShopAction.filter())
 router.pre_checkout_query.register(shop.pre_checkout)
 router.message.register(sponsors.enter_public, sponsors.SponsorEdit.public, is_admin)

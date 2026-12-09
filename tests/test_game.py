@@ -82,10 +82,10 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
             await purchases.settle_order(order, 1, "XTR", 10, "charge")
         with patch.object(game, "time", return_value=now):
             await game.play_action(1, "roof")
-            self.assertEqual(await game.play_action(1, "roof"), 3300)
+            self.assertEqual(await game.play_action(1, "roof"), 1500)
         with patch.object(game, "time", return_value=now + 86400):
             await game.play_action(1, "roof")
-            self.assertEqual(await game.play_action(1, "roof"), 3600)
+            self.assertEqual(await game.play_action(1, "roof"), 1800)
 
     async def test_persistent_storage_and_restart(self):
         with patch.object(base, "PROJECT_DIR", Path("/app")):

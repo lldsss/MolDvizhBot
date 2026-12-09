@@ -4,14 +4,16 @@ Wants=network-online.target
 After=network-online.target
 
 [Service]
-Type=simple
+Type=forking
 User=moldvizhbot
 Group=moldvizhbot
 WorkingDirectory=/opt/moldvizhbot
-ExecStart=/opt/moldvizhbot/.venv-bot/bin/python /opt/moldvizhbot/main.py
+ExecStart=/usr/bin/tmux -S /run/moldvizhbot/tmux.sock new-session -d -s moldvizhbot /bin/bash -o pipefail -c '/opt/moldvizhbot/.venv-bot/bin/python /opt/moldvizhbot/main.py 2>&1 | /usr/bin/tee >(/usr/bin/systemd-cat --identifier=moldvizhbot)'
 EnvironmentFile=/etc/moldvizhbot.env
 Environment=BOT_DB_PATH=/var/lib/moldvizhbot/db.sqlite3
 Environment=PYTHONUNBUFFERED=1
+RuntimeDirectory=moldvizhbot
+RuntimeDirectoryMode=0700
 StateDirectory=moldvizhbot
 StateDirectoryMode=0700
 UMask=0077
@@ -19,7 +21,7 @@ ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
 NoNewPrivileges=true
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

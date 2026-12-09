@@ -1,25 +1,99 @@
 """Инлайн-меню обязательных подписок для администратора."""
 
+import asyncio
+import logging
 import re
+from collections import OrderedDict
 from html import escape
 from secrets import token_hex
+from time import monotonic
 
-from aiogram.enums import ChatType
+from aiogram import Bot
+from aiogram.enums import ChatMemberStatus, ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
-from aiogram.types import CallbackQuery, Message
+from aiogram.types import (
+    CallbackQuery, ChatMemberRestricted, InlineKeyboardButton,
+    InlineKeyboardMarkup, Message,
+)
 
 from bot import keyboards as kb
-from bot.config import CHANNEL_ID
+from bot.config import CHANNEL_ID, CHANNEL_NAME, CHANNEL_URL
 from database import sponsors as records
 
 PAGE_SIZE = 8
+SUBSCRIPTION_TTL = 10 * 60
+SUBSCRIPTION_CACHE_SIZE = 30_000
+_subscriptions: OrderedDict[tuple[Bot, int, int], float] = OrderedDict()
+logger = logging.getLogger(__name__)
 CHANNEL_LINK = re.compile(r"https://t\.me/(?:[A-Za-z0-9_]+|\+[A-Za-z0-9_-]+"
                           r"|joinchat/[A-Za-z0-9_-]+)")
 PUBLIC_CHANNEL = re.compile(r"(?:@|https://t\.me/(?:s/)?)([A-Za-z0-9_]{1,32})",
                             re.IGNORECASE)
+
+Channel = tuple[int, str, str]
+
+
+class RecheckSubscription(CallbackData, prefix="sponsor_recheck"):
+    user_id: int
+
+
+async def required_channels() -> list[Channel]:
+    channels = [(CHANNEL_ID, CHANNEL_NAME, CHANNEL_URL)]
+    channels.extend(channel for channel in await records.list_channels()
+                    if channel[0] != CHANNEL_ID)
+    return channels
+
+
+def subscribe_buttons(channels: list[Channel], user_id: int) -> InlineKeyboardMarkup:
+    rows = [[InlineKeyboardButton(text=name, url=url)]
+            for _, name, url in channels[:99]]
+    rows.append([InlineKeyboardButton(
+        text="Проверить подписку",
+        callback_data=RecheckSubscription(user_id=user_id).pack(),
+    )])
+    return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+async def _is_subscribed(
+    bot: Bot, channel_id: int, user_id: int, refresh: bool,
+) -> bool | None:
+    key = (bot, channel_id, user_id)
+    if not refresh and _subscriptions.get(key, 0) > monotonic():
+        _subscriptions.move_to_end(key)
+        return True
+    _subscriptions.pop(key, None)
+    try:
+        member = await bot.get_chat_member(channel_id, user_id)
+    except TelegramAPIError as error:
+        logger.warning("Канал %s: сбой проверки подписки (%s)",
+                       channel_id, type(error).__name__)
+        return None
+    if (
+        member.status in (ChatMemberStatus.LEFT, ChatMemberStatus.KICKED)
+        or (isinstance(member, ChatMemberRestricted) and not member.is_member)
+    ):
+        _subscriptions.pop(key, None)
+        return False
+    _subscriptions[key] = monotonic() + SUBSCRIPTION_TTL
+    _subscriptions.move_to_end(key)
+    if len(_subscriptions) > SUBSCRIPTION_CACHE_SIZE:
+        _subscriptions.popitem(last=False)
+    return True
+
+
+async def check_subscriptions(
+    bot: Bot, user_id: int, *, refresh: bool = False,
+) -> tuple[list[Channel], bool]:
+    channels = await required_channels()
+    statuses = await asyncio.gather(*(
+        _is_subscribed(bot, channel[0], user_id, refresh) for channel in channels
+    ))
+    missing = [channel for channel, status in zip(channels, statuses)
+               if status is False]
+    return missing, None in statuses
 
 
 class SponsorPanel(CallbackData, prefix="sponsors"):
@@ -167,7 +241,13 @@ async def confirm(callback: CallbackQuery, state: FSMContext) -> None:
         await callback.answer("Это подтверждение устарело", show_alert=True)
         return
     await records.save_channel(data["chat_id"], data["name"], data["url"])
+    _subscriptions.clear()
     await state.clear()
     await callback.answer("Канал сохранён", show_alert=True)
     if isinstance(callback.message, Message):
         await show(callback.message)
+
+
+async def remove(channel_id: int) -> None:
+    await records.delete_channel(channel_id)
+    _subscriptions.clear()

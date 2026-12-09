@@ -5,13 +5,16 @@ import logging
 import re
 import socket
 import ssl
+from collections import OrderedDict
 from io import BytesIO
 from ipaddress import ip_address
 from pathlib import Path
 from urllib.parse import urlsplit
 
 import certifi
-from aiogram.types import BufferedInputFile, FSInputFile
+from aiogram import Bot
+from aiogram.exceptions import TelegramBadRequest
+from aiogram.types import BufferedInputFile, FSInputFile, Message
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector
 from aiohttp.resolver import ThreadedResolver
 from PIL import Image, ImageOps
@@ -41,6 +44,8 @@ PHOTO_SLOTS = asyncio.Semaphore(2)
 MAX_SOURCE_BYTES = 5_000_000
 MAX_SOURCE_PIXELS = 20_000_000
 IMAGE_TLS = ssl.create_default_context(cafile=certifi.where())
+FILE_ID_CACHE_SIZE = 512
+_file_ids: OrderedDict[tuple[Bot, str], str] = OrderedDict()
 
 
 class PublicPhotoResolver(ThreadedResolver):
@@ -111,6 +116,41 @@ async def resolve_catalog_photo(
     if isinstance(picture, str) and picture.startswith("https://"):
         return await download_catalog_photo(picture) or picture
     return picture
+
+
+async def reply_with_catalog_photo(
+    message: Message, source: str | None, caption: str,
+) -> bool:
+    if not source:
+        return False
+
+    key = (message.bot, source)
+    file_id = _file_ids.get(key)
+    if file_id:
+        try:
+            await message.reply_photo(file_id, caption=caption, parse_mode="HTML")
+            if _file_ids.get(key) == file_id:
+                _file_ids.move_to_end(key)
+            return True
+        except TelegramBadRequest:
+            if _file_ids.get(key) == file_id:
+                _file_ids.pop(key)
+
+    photo = await resolve_catalog_photo(source)
+    if not photo:
+        return False
+    try:
+        sent = await message.reply_photo(photo, caption=caption, parse_mode="HTML")
+    except TelegramBadRequest:
+        logger.warning("Telegram отклонил фотографию объекта")
+        return False
+
+    if isinstance(sent, Message) and sent.photo:
+        _file_ids[key] = sent.photo[-1].file_id
+        _file_ids.move_to_end(key)
+        if len(_file_ids) > FILE_ID_CACHE_SIZE:
+            _file_ids.popitem(last=False)
+    return True
 
 
 def telegram_photo(value: str | None) -> FSInputFile | str | None:

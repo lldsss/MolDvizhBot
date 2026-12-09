@@ -54,6 +54,12 @@ SCHEMA = (
     ON star_orders (user_id, item, active_until)
     """,
     """
+    CREATE TABLE IF NOT EXISTS shop_discounts (
+        item TEXT PRIMARY KEY NOT NULL,
+        percent INTEGER NOT NULL CHECK (percent BETWEEN 1 AND 99)
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS discoveries (
         user_id INTEGER NOT NULL, category TEXT NOT NULL, name TEXT NOT NULL,
         PRIMARY KEY (user_id, category, name)

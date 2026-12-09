@@ -3,6 +3,7 @@
 import os
 import tempfile
 import unittest
+from collections import OrderedDict
 from contextlib import chdir
 from io import BytesIO
 from pathlib import Path
@@ -33,17 +34,20 @@ from aiogram.types import (
     ChatMemberMember,
     ChatMemberRestricted,
     FSInputFile,
+    Message,
+    PhotoSize,
     Update,
     User,
 )
 from PIL import Image
 
 from bot import commands, config, handlers, media, shop
+from bot import sponsors as sponsor_ui
 from bot.media import jpeg_bytes, telegram_photo
 from database import activity, purchases, sponsors
 from database import requests as game
 from database.base import base_run
-from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
+from telegram_catalog.objects import ABANDONMENTS, EP2D_PHOTO, ROOFS, SHELTERS, TRAINS
 
 ADMIN = 100
 PLAYER = 200
@@ -63,6 +67,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.enterContext(patch.dict(os.environ, BOT_DB_PATH=db_path))
         self.enterContext(patch.object(handlers, "ADMIN_IDS", (ADMIN,)))
         self.enterContext(patch.object(shop, "PAYMENT_SUPPORT_ID", ADMIN))
+        self.enterContext(patch.object(sponsor_ui, "_subscriptions", OrderedDict()))
+        self.enterContext(patch.object(media, "_file_ids", OrderedDict()))
         self.download_photo = self.enterContext(
             patch.object(media, "download_catalog_photo",
                          new_callable=AsyncMock, return_value=None)
@@ -166,6 +172,40 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(photo.photo.data, jpeg)
         self.download_photo.assert_awaited_once()
 
+    async def test_outings_reuse_uploaded_photo_and_retry_if_id_is_invalid(self):
+        self.enterContext(patch.object(game, "play_action", return_value={
+            "photo": EP2D_PHOTO, "name": "ЭП2Д", "xp": 1,
+            "prim": False, "new": False,
+        }))
+
+        def send_picture(bot, method, **kwargs):
+            if isinstance(method, SendPhoto):
+                return Message.model_construct(photo=[PhotoSize(
+                    file_id="cached-photo", file_unique_id="unique",
+                    width=100, height=100,
+                )])
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = send_picture
+        self.download_photo.return_value = BufferedInputFile(b"jpeg", "photo.jpg")
+        await self.command("/ride")
+        calls = await self.command("/ride", PLAYER + 1)
+        photo = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertEqual(photo.photo, "cached-photo")
+        self.download_photo.assert_awaited_once()
+
+        def reject_cached_id(bot, method, **kwargs):
+            if isinstance(method, SendPhoto) and method.photo == "cached-photo":
+                raise TelegramBadRequest(method, "Invalid file identifier")
+            return send_picture(bot, method, **kwargs)
+
+        self.api.side_effect = reject_cached_id
+        calls = await self.command("/ride", PLAYER + 2)
+        photos = [c.photo for c in calls if isinstance(c, SendPhoto)]
+        self.assertEqual(len(photos), 2)
+        self.assertIsInstance(photos[1], BufferedInputFile)
+        self.assertEqual(self.download_photo.await_count, 2)
+
     async def test_bundled_roof_photo_caption_omits_credit_line(self):
         def find_begovoy(roofs, target):
             return next(roof for roof in roofs if roof["name"] == "ЖК Дом на Беговой")
@@ -184,7 +224,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             return self.telegram_reply(bot, method, **kwargs)
 
         self.api.side_effect = reject_photo
-        with self.assertLogs("bot.handlers", level="WARNING"):
+        with self.assertLogs("bot.media", level="WARNING"):
             calls = await self.command("/dig")
         reply = next(c for c in calls if isinstance(c, SendMessage))
         self.assertIn("Новый объект в коллекции", reply.text)
@@ -213,17 +253,24 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.member_type = ChatMemberLeft
         calls = await self.command("/roof", ADMIN, group_id)
         check = next(call for call in calls if isinstance(call, GetChatMember))
-        self.assertEqual(check.chat_id, -1003041436132)
+        self.assertEqual(check.chat_id, -1005849676806)
         self.assertEqual(check.user_id, ADMIN)
         reply = next(call for call in calls if isinstance(call, SendMessage))
         button = reply.reply_markup.inline_keyboard[0][0]
-        self.assertEqual(button.text, "Канал разработчика")
-        self.assertEqual(button.url, "https://t.me/rooferskiybotchannel")
+        self.assertEqual(button.text, "Канал разработчиков")
+        self.assertEqual(button.url, "https://t.me/Mdbotchanel")
+        recheck = reply.reply_markup.inline_keyboard[-1][0].callback_data
         self.assertIsNone(await game.get_user_data(ADMIN))
         self.assertEqual(await game.all_chats_ids(), [])
 
         self.member_type = ChatMemberMember
-        await self.command("/roof", ADMIN, group_id)
+        calls = await self.callback(recheck, PLAYER, chat=group_id)
+        self.assertFalse(any(isinstance(c, GetChatMember) for c in calls))
+        calls = await self.callback(recheck, ADMIN, chat=group_id)
+        answer = next(c for c in calls if isinstance(c, AnswerCallbackQuery))
+        self.assertIn("Подписка подтверждена", answer.text)
+        calls = await self.command("/roof", ADMIN, group_id)
+        self.assertFalse(any(isinstance(c, GetChatMember) for c in calls))
         stats = await game.get_user_data(ADMIN)
         self.assertGreater(stats["last_laz_time"], 0)
         self.assertEqual(await game.all_chats_ids(), [group_id])
@@ -241,7 +288,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
             self.api.side_effect = unavailable
             with self.subTest(error=error.__name__):
-                with self.assertLogs("bot.handlers", level="WARNING"):
+                with self.assertLogs("bot.sponsors", level="WARNING"):
                     calls = await self.command("/roof", player_id)
                 self.assertTrue(any(isinstance(c, SendPhoto) for c in calls))
                 stats = await game.get_user_data(player_id)
@@ -293,7 +340,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             return self.telegram_reply(bot, method, **kwargs)
 
         self.api.side_effect = verify
-        with self.assertLogs("bot.handlers", level="WARNING"):
+        with self.assertLogs("bot.sponsors", level="WARNING"):
             calls = await self.command("/roof")
         notice = next(c for c in calls if isinstance(c, SendMessage))
         self.assertEqual(notice.reply_markup.inline_keyboard[0][0].text,
@@ -415,6 +462,45 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         await self.send_update(message=message)
         self.assertEqual(await purchases.get_active_items(PLAYER), {})
 
+    async def test_admin_discount_changes_price_and_preserves_issued_invoice(self):
+        calls = await self.callback("shop_discount:backpack", PLAYER, chat=PLAYER)
+        self.assertTrue(calls[0].show_alert)
+        await self.command("50", PLAYER, PLAYER)
+        self.assertEqual(await purchases.get_discounts(), {})
+
+        calls = await self.callback("shop_discount:", ADMIN, chat=ADMIN)
+        panel = next(c for c in calls if isinstance(c, SendMessage))
+        backpack = panel.reply_markup.inline_keyboard[1][0]
+        await self.callback(backpack.callback_data, ADMIN, chat=ADMIN)
+        await self.command("100", ADMIN, ADMIN)
+        self.assertEqual(await purchases.get_discounts(), {})
+        await self.command("50", ADMIN, ADMIN)
+        await base_run()
+        self.assertEqual(await purchases.get_discounts(), {"backpack": 50})
+
+        calls = await self.command("/buy", PLAYER, PLAYER)
+        overview = next(c for c in calls if isinstance(c, SendMessage))
+        self.assertIn("10 → 5 ⭐", overview.reply_markup.inline_keyboard[1][0].text)
+        calls = await self.callback("shop:view:backpack", PLAYER, chat=PLAYER)
+        offer = next(c for c in calls if isinstance(c, SendMessage))
+        confirm = offer.reply_markup.inline_keyboard[0][0].callback_data
+        calls = await self.callback(confirm, PLAYER, chat=PLAYER)
+        invoice = next(c for c in calls if isinstance(c, SendInvoice))
+        self.assertEqual(invoice.prices[0].amount, 5)
+
+        await self.callback(backpack.callback_data, ADMIN, chat=ADMIN)
+        await self.command("0", ADMIN, ADMIN)
+        self.assertEqual(await purchases.get_discounts(), {})
+        calls = await self.callback(confirm, PLAYER, chat=PLAYER)
+        self.assertFalse(any(isinstance(c, SendInvoice) for c in calls))
+        self.assertIn("Цена изменилась", calls[0].text)
+        self.assertTrue(await purchases.approve_checkout(
+            invoice.payload, PLAYER, "XTR", 5, "old-price",
+        ))
+        self.assertEqual(await purchases.settle_order(
+            invoice.payload, PLAYER, "XTR", 5, "discounted-charge",
+        ), "backpack")
+
     async def test_old_admin_commands_are_removed(self):
         for command in (
             "/event", "/object", "/add_promo BONUS 2 10",
@@ -433,7 +519,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                    for button in row}
         self.assertEqual(buttons, {"admin_promos", "event_parameters",
                                    "admin_objects", "admin_version",
-                                   "sponsors:list:0", "admin_summary"})
+                                   "sponsors:list:0", "admin_summary",
+                                   "shop_discount:"})
         calls = await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
         self.assertTrue(any(isinstance(c, EditMessageText) for c in calls))
 
@@ -511,7 +598,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_version_is_available_only_to_admin(self):
-        expected = "Версия бота: 1.0a"
+        expected = "Версия бота: 1.0b"
         calls = await self.command("/admin", player=ADMIN)
         reply = next(c for c in calls if isinstance(c, SendMessage))
         panel = reply.reply_markup
@@ -618,7 +705,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(returned.reply_markup, global_top.reply_markup)
 
         self.member_type = ChatMemberLeft
-        calls = await self.callback(chat_button.callback_data)
+        with patch.object(sponsor_ui, "monotonic", return_value=float("inf")):
+            calls = await self.callback(chat_button.callback_data)
         self.assertFalse(any(isinstance(c, EditMessageText) for c in calls))
         calls = await self.callback(chat_button.callback_data, ADMIN,
                                     chat=ADMIN)

@@ -10,6 +10,8 @@ from aiogram.enums import ChatType
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import CommandObject
 from aiogram.filters.callback_data import CallbackData
+from aiogram.fsm.context import FSMContext
+from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardButton,
@@ -22,7 +24,7 @@ from aiogram.utils.deep_linking import create_start_link
 
 from bot import keyboards as kb
 from bot.config import PAYMENT_SUPPORT_ID
-from bot.items import ITEM_DURATION, SHOP_ITEMS
+from bot.items import ITEM_DURATION, SHOP_ITEMS, ShopItem
 from database import purchases
 
 logger = logging.getLogger(__name__)
@@ -42,7 +44,78 @@ class ShopAction(CallbackData, prefix="shop"):
     item: str = ""
 
 
+class ShopDiscount(CallbackData, prefix="shop_discount"):
+    item: str = ""
+
+
+class DiscountEdit(StatesGroup):
+    percent = State()
+
+
 SHOP_BACK = ("‹ В магазин", ShopAction(action="list").pack())
+DISCOUNT_BACK = ("‹ К скидкам", ShopDiscount().pack())
+
+
+def _price_text(item: ShopItem, discount: int) -> str:
+    price = item.price_with_discount(discount)
+    if discount:
+        return f"{item.price} → {price} ⭐ (−{discount}%)"
+    return f"{price} ⭐"
+
+
+async def show_discounts(message: Message, notice: str = "") -> None:
+    discounts = await purchases.get_discounts()
+    rows = [
+        [(f"{item.name} — {_price_text(item, discounts.get(key, 0))}",
+          ShopDiscount(item=key).pack())]
+        for key, item in SHOP_ITEMS.items()
+    ]
+    await message.answer(
+        f"{notice}<b>🏷 Скидки в магазине</b>\nВыберите предмет",
+        parse_mode="HTML", reply_markup=kb.menu(*rows, [kb.HOME]),
+    )
+
+
+async def discount_button(
+    callback: CallbackQuery, callback_data: ShopDiscount, state: FSMContext,
+) -> None:
+    message = callback.message
+    key = callback_data.item
+    if not isinstance(message, Message) or (key and key not in SHOP_ITEMS):
+        await callback.answer("Откройте /admin ещё раз", show_alert=True)
+        return
+    await callback.answer()
+    await state.clear()
+    if not key:
+        await show_discounts(message)
+        return
+    discounts = await purchases.get_discounts()
+    item = SHOP_ITEMS[key]
+    await state.set_data({"item": key})
+    await state.set_state(DiscountEdit.percent)
+    await message.answer(
+        f"<b>{item.name} — {_price_text(item, discounts.get(key, 0))}</b>\n"
+        "Введите скидку в процентах от 1 до 99. Чтобы снять скидку, введите 0.",
+        parse_mode="HTML", reply_markup=kb.menu([DISCOUNT_BACK]),
+    )
+
+
+async def enter_discount(message: Message, state: FSMContext) -> None:
+    key = (await state.get_data()).get("item")
+    if key not in SHOP_ITEMS:
+        await state.clear()
+        await show_discounts(message)
+        return
+    value = (message.text or "").strip()
+    if not (1 <= len(value) <= 2 and value.isdecimal()):
+        await message.reply("Введите целое число от 0 до 99",
+                            reply_markup=kb.menu([DISCOUNT_BACK]))
+        return
+    percent = int(value)
+    await purchases.set_discount(key, percent)
+    await state.clear()
+    notice = "✅ Скидка сохранена" if percent else "✅ Скидка снята"
+    await show_discounts(message, notice + "\n\n")
 
 
 async def show_shop(message: Message) -> None:
@@ -56,10 +129,12 @@ async def show_shop(message: Message) -> None:
         )
         return
 
-    active = await purchases.get_active_items(message.chat.id)
+    active, discounts = await purchases.shop_state(message.chat.id)
     rows = []
     for key, item in SHOP_ITEMS.items():
-        status = "✅ действует" if key in active else f"{item.price} ⭐"
+        status = "✅ действует" if key in active else _price_text(
+            item, discounts.get(key, 0)
+        )
         data = ShopAction(action="view", item=key).pack()
         rows.append([(f"{item.name} — {status}", data)])
     await message.answer(
@@ -85,13 +160,14 @@ async def shop_button(
         await show_shop(message)
         return
 
-    key = callback_data.item
+    key, separator, quoted = callback_data.item.partition(".")
     item = SHOP_ITEMS.get(key)
     if not item or callback_data.action not in ("view", "invoice"):
         await callback.answer("Открой /buy ещё раз", show_alert=True)
         return
 
-    expires = (await purchases.get_active_items(user_id)).get(key, 0)
+    active, discounts = await purchases.shop_state(user_id)
+    expires = active.get(key, 0)
     remaining = expires - int(time())
     if remaining > 0:
         hours = (remaining + 3599) // 3600
@@ -101,9 +177,11 @@ async def shop_button(
 
     if callback_data.action == "view":
         await callback.answer()
-        data = ShopAction(action="invoice", item=key).pack()
+        discount = discounts.get(key, 0)
+        price = item.price_with_discount(discount)
+        data = ShopAction(action="invoice", item=f"{key}.{price}").pack()
         await message.answer(
-            f"<b>{item.name} — {item.price} ⭐</b>\n{item.benefit}\n\n"
+            f"<b>{item.name} — {_price_text(item, discount)}</b>\n{item.benefit}\n\n"
             f"{TERMS}",
             parse_mode="HTML",
             reply_markup=kb.menu([("Согласен, выставить счёт", data)],
@@ -114,7 +192,15 @@ async def shop_button(
     if PAYMENT_SUPPORT_ID is None:
         await callback.answer("Оплата пока недоступна", show_alert=True)
         return
-    payload = await purchases.create_order(user_id, key)
+    if separator and not (quoted.isascii() and quoted.isdecimal()):
+        await callback.answer("Открой /buy ещё раз", show_alert=True)
+        return
+    amount = int(quoted) if separator else item.price
+    try:
+        payload = await purchases.create_order(user_id, key, amount)
+    except purchases.ShopPriceChanged:
+        await callback.answer("Цена изменилась. Открой /buy ещё раз", show_alert=True)
+        return
     if not payload:
         await callback.answer("Усиление уже активно", show_alert=True)
         return
@@ -124,7 +210,7 @@ async def shop_button(
         description=f"{item.benefit}\nДействует {ITEM_DURATION // 3600} ч",
         payload=payload,
         currency="XTR",
-        prices=[LabeledPrice(label=item.name, amount=item.price)],
+        prices=[LabeledPrice(label=item.name, amount=amount)],
         start_parameter="shop",
     )
 

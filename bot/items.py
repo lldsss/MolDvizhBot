@@ -14,6 +14,9 @@ class ShopItem:
     risk: int = 0
     level: int = 0
 
+    def price_with_discount(self, percent: int) -> int:
+        return max(1, self.price * (100 - percent) // 100)
+
 
 SHOP_ITEMS = {
     "wrench": ShopItem(
