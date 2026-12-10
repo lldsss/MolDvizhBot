@@ -2,17 +2,19 @@ from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
 
 from bot.config import CHANNEL_NAME, CHANNEL_URL
 
-add_group = InlineKeyboardMarkup(
-    inline_keyboard=[
-        [
-            InlineKeyboardButton(
-                text="👥 Добавить бота в группу",
-                url="https://t.me/moldvizh_bot?startgroup=addgroup",
-            ),
-        ],
+
+def add_group_keyboard(username: str) -> InlineKeyboardMarkup:
+    return InlineKeyboardMarkup(inline_keyboard=[
+        [InlineKeyboardButton(
+            text="👥 Добавить бота в группу",
+            url=f"https://t.me/{username}?startgroup=addgroup",
+        )],
         [InlineKeyboardButton(text=CHANNEL_NAME, url=CHANNEL_URL)],
-    ]
-)
+    ])
+
+
+PRODUCTION_USERNAME = "moldvizh_bot"
+add_group = add_group_keyboard(PRODUCTION_USERNAME)
 
 
 def menu(*rows: list[tuple[str, str]]) -> InlineKeyboardMarkup:

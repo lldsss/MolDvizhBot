@@ -23,10 +23,11 @@ def _read_admin_ids() -> tuple[int, ...]:
     return tuple(dict.fromkeys(admin_ids))
 
 
-BOT_VERSION = "1.0b"
+BOT_VERSION = "1.1"
 ADMIN_IDS = _read_admin_ids()
 PAYMENT_SUPPORT_ID = ADMIN_IDS[0] if ADMIN_IDS else None
 COOLDOWN = 30 * 60
+PARADE_COOLDOWN_SECONDS = 4 * 60 * 60
 LEVEL_CD = 180
 LEVEL_PRIM = 5
 CHANNEL_ID = -1005849676806
@@ -81,12 +82,12 @@ ACTIONS = {
 LEVELS = [
     {"level": 1, "xp": 100, "object": "ЖК Дом на Беговой"},
     {"level": 2, "xp": 200, "object": "ЭП2Д"},
-    {"level": 3, "xp": 300, "object": "ЖК Дом на Беговой"},
-    {"level": 4, "xp": 400, "object": "ЖК Дом на Беговой"},
-    {"level": 5, "xp": 500, "object": "ЖК Дом на Беговой"},
-    {"level": 6, "xp": 600, "object": "ЖК Дом на Беговой"},
-    {"level": 7, "xp": 700, "object": "ЖК Дом на Беговой"},
-    {"level": 8, "xp": 800, "object": "ЖК Дом на Беговой"},
-    {"level": 9, "xp": 900, "object": "ЖК Дом на Беговой"},
-    {"level": 10, "xp": 1000, "object": "ЖК Дом на Беговой"},
+    {"level": 3, "xp": 300, "object": "Заброшенная обсерватория"},
+    {"level": 4, "xp": 400, "object": "Подземная лаборатория метрологии"},
+    {"level": 5, "xp": 500, "object": "Здание Президиума РАН"},
+    {"level": 6, "xp": 600, "object": "Финист"},
+    {"level": 7, "xp": 700, "object": "Заброшенная бумажная фабрика"},
+    {"level": 8, "xp": 800, "object": "Главное здание МГУ"},
+    {"level": 9, "xp": 900, "object": "Противорадиационное укрытие"},
+    {"level": 10, "xp": 1000, "object": "Останкинская телебашня"},
 ]

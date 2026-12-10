@@ -99,8 +99,12 @@ ROOFERSKIY_ROOFS = [
         "min_level": 7,
         "last_level": 1000,
         "photo": (
-            'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/Moscow_City_at_nig'
-            'ht%2C_2024_01.jpg/2560px-Moscow_City_at_night%2C_2024_01.jpg'
+            'https://spbdnevnik.ru/uploads/block/image/1184587/__medium_dbc551527d194'
+            '0823275929cdbe61238.jpg.jpg'
+        ),
+        "legacy_photo": (
+            'https://upload.wikimedia.org/wikipedia/commons/thumb/c/c3/Moscow_City_at'
+            '_night%2C_2024_01.jpg/2560px-Moscow_City_at_night%2C_2024_01.jpg'
         ),
     },
     {
@@ -243,8 +247,12 @@ ROOFERSKIY_ROOFS = [
         "min_level": 6,
         "last_level": 1000,
         "photo": (
-            'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4e/Dom_Sokolniki.jpg/'
-            '1563px-Dom_Sokolniki.jpg'
+            'https://www.restate.ru/attachment/0d22934b8ad51181ca5f29ef79128d7e6205f1'
+            'ce/proportional/1024x644/1.JPG'
+        ),
+        "legacy_photo": (
+            'https://upload.wikimedia.org/wikipedia/commons/thumb/4/4e/Dom_Sokolniki.'
+            'jpg/1563px-Dom_Sokolniki.jpg'
         ),
     },
     {
@@ -264,7 +272,13 @@ ROOFERSKIY_ROOFS = [
         "xp": 18,
         "min_level": 1,
         "last_level": 4,
-        "photo": 'https://pereplan-one.ru/assets/lib/2019/05/30/NASLEDIE.jpg',
+        "photo": (
+            'https://cdn.dash.ww.estate/storage/uploads/complexes/1052/project_files/'
+            'image/17425006771621955850_1_1764587422.jpg'
+        ),
+        "legacy_photo": (
+            'https://pereplan-one.ru/assets/lib/2019/05/30/NASLEDIE.jpg'
+        ),
     },
     {
         "name": 'Москва-Сити, Федерация (Восток)',
@@ -284,8 +298,13 @@ ROOFERSKIY_ROOFS = [
         "min_level": 7,
         "last_level": 1000,
         "photo": (
-            'https://architizer-prod.imgix.net/media/mediadata/uploads/1544790032420_phot'
-            'o_by_Dmitry_Chistoprudov_small.jpg?w=1680&q=60&auto=format,compress&cs=strip'
+            'https://moscow-city.guide/upload/iblock/404/4043b8f2ea65b72673f91b10bb52'
+            '23ac.jpg'
+        ),
+        "legacy_photo": (
+            'https://architizer-prod.imgix.net/media/mediadata/uploads/1544790032420_'
+            'photo_by_Dmitry_Chistoprudov_small.jpg?w=1680&q=60&auto=format,compress&'
+            'cs=strip'
         ),
     },
     {
@@ -395,7 +414,13 @@ ROOFERSKIY_ROOFS = [
         "xp": 90,
         "min_level": 7,
         "last_level": 1000,
-        "photo": 'https://cdn.novostroy.su/regions/u/b/g/box_orig/6644c5e83fa39.png',
+        "photo": (
+            'https://avatars.mds.yandex.net/get-vertis-journal/4080458/realty_large.w'
+            'ebp_1772628131308/orig'
+        ),
+        "legacy_photo": (
+            'https://cdn.novostroy.su/regions/u/b/g/box_orig/6644c5e83fa39.png'
+        ),
     },
     {
         "name": 'ЖК Level Амурская',
@@ -448,8 +473,11 @@ ROOFERSKIY_ROOFS = [
         "min_level": 1,
         "last_level": 4,
         "photo": (
-            'https://skvartiroy.ru/wp-content/uploads/2020/04/774879_e28d42306f455b78e782'
-            '3d057ccdfbed-scaled.jpg'
+            'https://novostroev.ru/upload/medialibrary/199/marshal_kolonka_1.jpg'
+        ),
+        "legacy_photo": (
+            'https://skvartiroy.ru/wp-content/uploads/2020/04/774879_e28d42306f455b78'
+            'e7823d057ccdfbed-scaled.jpg'
         ),
     },
     {
@@ -477,7 +505,12 @@ ROOFERSKIY_ROOFS = [
         "xp": 90,
         "min_level": 7,
         "last_level": 1000,
-        "photo": 'https://rentavik.ru/upload/gallery/21f/1069571185-6.jpg',
+        "photo": (
+            'https://s0.rbk.ru/v6_top_pics/media/img/0/21/756282457438210.jpg'
+        ),
+        "legacy_photo": (
+            'https://rentavik.ru/upload/gallery/21f/1069571185-6.jpg'
+        ),
     },
     {
         "name": 'ЖК Воробьёвы Горы (биг)',
@@ -485,7 +518,12 @@ ROOFERSKIY_ROOFS = [
         "xp": 90,
         "min_level": 7,
         "last_level": 1000,
-        "photo": 'https://cs2.megabaz.ru/74/69eacb504252.jpg',
+        "photo": (
+            'https://xn--f1ai.xn--80adxhks/images/Vorobyovy-gory/01.jpg'
+        ),
+        "legacy_photo": (
+            'https://cs2.megabaz.ru/74/69eacb504252.jpg'
+        ),
     },
     {
         "name": 'ЖК Событие-4',
@@ -494,8 +532,12 @@ ROOFERSKIY_ROOFS = [
         "min_level": 5,
         "last_level": 1000,
         "photo": (
-            'https://static.mk.ru/upload/entities/2023/08/03/07/articles/facebookPicture/'
-            'b8/96/f7/db/b429730dff7df1e4d04cce9ea07ebd37.jpg'
+            'https://stage-1.donstroy.moscow/upload/iblock/cbe/wv5ulk0nq82n0vnc9oj1qh'
+            'lz9yty8ffn.JPG'
+        ),
+        "legacy_photo": (
+            'https://static.mk.ru/upload/entities/2023/08/03/07/articles/facebookPict'
+            'ure/b8/96/f7/db/b429730dff7df1e4d04cce9ea07ebd37.jpg'
         ),
     },
     {
@@ -575,7 +617,13 @@ ROOFERSKIY_ROOFS = [
         "xp": 30,
         "min_level": 3,
         "last_level": 6,
-        "photo": 'https://i.yapx.ru/a9B0V.jpg',
+        "photo": (
+            'https://img.m2.ru/i/s1200x1200/m2-pht/cf8c42e/55ec868d/a797cf4e-91b2-459'
+            '0-936e-00d8d0d66061/origin'
+        ),
+        "legacy_photo": (
+            'https://i.yapx.ru/a9B0V.jpg'
+        ),
     },
     {
         "name": 'Живописный мост',

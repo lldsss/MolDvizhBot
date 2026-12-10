@@ -1,6 +1,7 @@
 """Prepare bundled photos, public image URLs and Telegram file IDs."""
 
 import asyncio
+import hashlib
 import logging
 import re
 import socket
@@ -14,7 +15,9 @@ from urllib.parse import urlsplit
 import certifi
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import BufferedInputFile, FSInputFile, Message
+from aiogram.types import (
+    BufferedInputFile, FSInputFile, InlineKeyboardMarkup, Message,
+)
 from aiohttp import ClientError, ClientSession, ClientTimeout, TCPConnector
 from aiohttp.resolver import ThreadedResolver
 from PIL import Image, ImageOps
@@ -30,6 +33,24 @@ from telegram_catalog.objects import (
 
 logger = logging.getLogger(__name__)
 CATALOG = Path(__file__).resolve().parents[1] / "telegram_catalog"
+DEFAULT_PHOTOS = {
+    (category, obj["name"]): obj["photo"]
+    for category, objects in (
+        ("roof", ROOFS), ("ride", TRAINS), ("stalk", ABANDONMENTS), ("dig", SHELTERS)
+    )
+    for obj in objects
+}
+BUNDLED_URLS = {
+    url: f"photos/source_{hashlib.sha256(url.encode()).hexdigest()[:16]}.jpg"
+    for url in DEFAULT_PHOTOS.values() if url.startswith("https://")
+}
+VOKZAL_CREDIT = (
+    '\n📷 <a href="https://commons.wikimedia.org/wiki/File:'
+    'Варшавский_вокзал_в_Санкт-Петербурге_2023_01.jpg">Никонико962</a>'
+    ' · CC BY-SA 4.0'
+)
+
+
 PHOTO_HOSTS = {
     urlsplit(item["photo"]).netloc
     for group in (ROOFS, TRAINS, SHELTERS, ABANDONMENTS)
@@ -120,53 +141,61 @@ async def resolve_catalog_photo(
 
 
 async def reply_with_catalog_photo(
-    message: Message, source: str | None, caption: str,
-) -> bool:
+    message: Message, source: str | None, caption: str, *,
+    category: str, name: str, keyboard: InlineKeyboardMarkup | None = None,
+) -> Message | None:
     if not source:
-        return False
-    if source == VOKZAL_1853_PHOTO:
-        caption += (
-            '\n📷 <a href="https://commons.wikimedia.org/wiki/File:'
-            'Варшавский_вокзал_в_Санкт-Петербурге_2023_01.jpg">Никонико962</a>'
-            ' · CC BY-SA 4.0'
-        )
+        return None
+    default = DEFAULT_PHOTOS.get((category, name))
+    for candidate in dict.fromkeys((source, default)):
+        if candidate:
+            sent = await _reply_photo(message, candidate, caption, keyboard)
+            if sent:
+                return sent
+    return None
 
+
+async def _reply_photo(
+    message: Message, source: str, caption: str, keyboard: InlineKeyboardMarkup | None,
+) -> Message | None:
+    if source == VOKZAL_1853_PHOTO:
+        caption += VOKZAL_CREDIT
+    options = dict(caption=caption, parse_mode="HTML", reply_markup=keyboard)
     key = (message.bot, source)
     file_id = _file_ids.get(key)
     if file_id:
         try:
-            await message.reply_photo(file_id, caption=caption, parse_mode="HTML")
+            sent = await message.reply_photo(file_id, **options)
             if _file_ids.get(key) == file_id:
                 _file_ids.move_to_end(key)
-            return True
+            return sent
         except TelegramBadRequest:
             if _file_ids.get(key) == file_id:
                 _file_ids.pop(key)
 
     photo = await resolve_catalog_photo(source)
     if not photo:
-        return False
+        return None
     try:
-        sent = await message.reply_photo(photo, caption=caption, parse_mode="HTML")
+        sent = await message.reply_photo(photo, **options)
     except TelegramBadRequest:
         logger.warning("Telegram отклонил фотографию объекта")
-        return False
+        return None
 
     if isinstance(sent, Message) and sent.photo:
         _file_ids[key] = sent.photo[-1].file_id
         _file_ids.move_to_end(key)
         if len(_file_ids) > FILE_ID_CACHE_SIZE:
             _file_ids.popitem(last=False)
-    return True
+    return sent
 
 
 def telegram_photo(value: str | None) -> FSInputFile | str | None:
     if not value:
         return None
-    if not value.startswith("photos/"):
-        return value
-    if re.fullmatch(r"photos/[a-z0-9_]+\.jpg", value):
-        path = CATALOG / value
+    candidate = BUNDLED_URLS.get(value, value)
+    if re.fullmatch(r"photos/[a-z0-9_]+\.jpg", candidate):
+        path = CATALOG / candidate
         if path.is_file() and not path.is_symlink():
             return FSInputFile(path)
-    return None
+    return None if value.startswith("photos/") else value

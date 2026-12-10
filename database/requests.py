@@ -22,11 +22,11 @@ SCORE_NAMES = {
 
 USER_UPSERT = """
     INSERT INTO users (
-        tg_id, name, last_laz_time, level, object_status, xp_total,
+        tg_id, name, username, last_laz_time, level, object_status, xp_total,
         xp_roof, xp_ride, xp_stalk, xp_dig, items
-    ) VALUES (?, ?, 0, 0, 0, 0, 0, 0, 0, 0, '{}')
-    ON CONFLICT(tg_id) DO UPDATE SET name = excluded.name
-    WHERE users.name != excluded.name
+    ) VALUES (?, ?, ?, 0, 0, 0, 0, 0, 0, 0, 0, '{}')
+    ON CONFLICT(tg_id) DO UPDATE SET name = excluded.name, username = excluded.username
+    WHERE users.name != excluded.name OR users.username IS NOT excluded.username
 """
 CHAT_UPSERT = """
     INSERT INTO chats (tg_id, name, users) VALUES (?, ?, '{}')
@@ -36,14 +36,14 @@ CHAT_UPSERT = """
 
 
 @transaction(write=True)
-def register_player(connection, tg_id, name, chat_id, chat_name) -> None:
-    connection.execute(USER_UPSERT, (tg_id, name))
+def register_player(connection, tg_id, name, chat_id, chat_name, username=None) -> None:
+    connection.execute(USER_UPSERT, (tg_id, name, username))
     connection.execute(CHAT_UPSERT, (chat_id, chat_name))
 
 
 @transaction(write=True)
-def user_register(connection, tg_id: int, name: str) -> None:
-    connection.execute(USER_UPSERT, (tg_id, name))
+def user_register(connection, tg_id: int, name: str, username: str | None = None) -> None:
+    connection.execute(USER_UPSERT, (tg_id, name, username))
 
 
 @transaction(write=True)
@@ -406,7 +406,7 @@ def _credit_chat(connection, chat_id, user_id, xp):
 def get_chat_top(connection, chat_id) -> list:
     rows = connection.execute(
         """
-        SELECT u.name, s.xp FROM chat_scores s
+        SELECT u.name, s.xp, u.level FROM chat_scores s
         JOIN users u ON u.tg_id = s.user_id
         WHERE s.chat_id=? ORDER BY s.xp DESC, s.user_id LIMIT 10
         """,

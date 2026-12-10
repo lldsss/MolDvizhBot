@@ -18,12 +18,14 @@ from aiogram.exceptions import (
 from aiogram.methods import (
     AnswerCallbackQuery,
     AnswerPreCheckoutQuery,
+    EditMessageCaption,
     EditMessageText,
     GetChat,
     GetChatMember,
     SendInvoice,
     SendMessage,
     SendPhoto,
+    SendRichMessage,
     SetMyCommands,
 )
 from aiogram.types import (
@@ -41,13 +43,14 @@ from aiogram.types import (
 )
 from PIL import Image
 
-from bot import commands, config, handlers, media, shop
+from bot import commands, config, handlers, media, parades as parade_ui, shop
 from bot import sponsors as sponsor_ui
+from bot.test_access import AdminOnly
 from bot.media import jpeg_bytes, telegram_photo
 from database import activity, purchases, sponsors
 from database import requests as game
 from database.base import base_run
-from telegram_catalog.objects import ABANDONMENTS, EP2D_PHOTO, ROOFS, SHELTERS, TRAINS
+from telegram_catalog.objects import ABANDONMENTS, ROOFS, SHELTERS, TRAINS
 
 ADMIN = 100
 PLAYER = 200
@@ -131,7 +134,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         return await self.send_update(callback_query=query)
 
     async def test_commands_display_stats_rankings_and_activity(self):
-        for command in ["/start", "/me", "/top"]:
+        for command in ["/start", "/me"]:
             with self.subTest(command=command):
                 calls = await self.command(command)
                 replies = [c.text for c in calls if isinstance(c, SendMessage)]
@@ -143,19 +146,125 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any(isinstance(c, SendMessage) for c in calls))
         self.assertFalse(any(isinstance(c, SendPhoto) for c in calls))
 
+    async def test_parade_buttons_join_and_start(self):
+        private = await self.command("/parad", ADMIN, ADMIN)
+        self.assertIn("в группе", next(c.text for c in private if isinstance(c, SendMessage)))
+        calls = await self.command("/parad")
+        lobby = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertIn("1/15", lobby.caption)
+        join = lobby.reply_markup.inline_keyboard[0][0]
+        self.assertEqual(join.text, "Пойти на парад")
+
+        calls = await self.callback(join.callback_data, player=PLAYER + 1, photo=True)
+        updated = next(c for c in calls if isinstance(c, EditMessageCaption))
+        self.assertIn("2/15", updated.caption)
+        base_risk = next(line for line in lobby.caption.splitlines() if "Риск неудачи" in line)
+        self.assertIn(base_risk, updated.caption)
+        start = updated.reply_markup.inline_keyboard[1][0].callback_data
+        calls = await self.callback(start, player=PLAYER + 1, photo=True)
+        self.assertIn("организатор", next(
+            c.text for c in calls if isinstance(c, AnswerCallbackQuery)
+        ))
+        with patch("database.parades.time", return_value=2000):
+            calls = await self.callback(start, photo=True)
+        running = next(c for c in calls if isinstance(c, EditMessageCaption))
+        self.assertIn("Парад идёт", running.caption)
+        self.assertIsNone(running.reply_markup)
+        self.api.reset_mock()
+        with patch("database.parades.time", return_value=2299):
+            await parade_ui.finish_due(self.bot)
+            self.api.assert_not_awaited()
+            for player in (PLAYER, PLAYER + 1):
+                self.assertEqual((await game.get_user_data(player))["xp_total"], 0)
+            late = await self.callback(join.callback_data, player=PLAYER + 2, photo=True)
+            self.assertIn("уже идёт", next(c.text for c in late if isinstance(c, AnswerCallbackQuery)))
+        with patch("database.parades.time", return_value=2300), patch(
+            "database.parades.randrange", return_value=99
+        ):
+            await parade_ui.finish_due(self.bot)
+            await parade_ui.finish_due(self.bot)
+        replies = [c.args[1] for c in self.api.await_args_list if isinstance(c.args[1], SendMessage)]
+        self.assertEqual(len(replies), 1)
+        self.assertIn("+20 очков", replies[0].text)
+        for player in (PLAYER, PLAYER + 1):
+            self.assertEqual((await game.get_user_data(player))["xp_total"], 20)
+
+    async def test_parade_roster_leave_and_owner_cancel(self):
+        def buttons(method):
+            return {b.text: b.callback_data for row in method.reply_markup.inline_keyboard for b in row}
+
+        msg = self.make_message(PLAYER, GROUP, "/parad")
+        msg["from"]["username"] = "organizer"
+        calls = await self.send_update(message=msg)
+        card = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertIn("Организатор: <b>@organizer</b>", card.caption)
+        keys = buttons(card)
+        calls = await self.callback(keys["Пойти на парад"], player=PLAYER + 1, photo=True)
+        joined = next(c for c in calls if isinstance(c, EditMessageCaption))
+        self.assertIn("Состав: Лена &amp; Коля", joined.caption)
+        calls = await self.callback(keys["Отменить парад"], player=PLAYER + 1, photo=True)
+        self.assertIn("только организатор", next(c.text for c in calls if isinstance(c, AnswerCallbackQuery)))
+        calls = await self.callback(keys["Выйти"], player=PLAYER, photo=True)
+        self.assertIn("Ты организатор", next(c.text for c in calls if isinstance(c, AnswerCallbackQuery)))
+        calls = await self.callback(keys["Выйти"], player=PLAYER + 1, photo=True)
+        left = next(c for c in calls if isinstance(c, EditMessageCaption))
+        self.assertIn("1/15", left.caption)
+        self.assertNotIn("Лена", left.caption)
+        self.assertNotIn("Начать парад", buttons(left))
+        await self.callback(keys["Пойти на парад"], player=PLAYER + 1, photo=True)
+        calls = await self.callback(keys["Отменить парад"], photo=True)
+        closed = next(c for c in calls if isinstance(c, EditMessageCaption))
+        self.assertIn("Организатор отменил парад", closed.caption)
+        self.assertIsNone(closed.reply_markup)
+        for player in (PLAYER, PLAYER + 1):
+            self.assertEqual((await game.get_user_data(player))["xp_total"], 0)
+            calls = await self.command("/parad", player, chat=GROUP - player)
+            self.assertTrue(any(isinstance(c, SendPhoto) for c in calls))
+
+    async def test_admin_only_mode_checks_actual_sender_before_game(self):
+        middleware = AdminOnly((ADMIN, ADMIN + 1))
+        manager = self.dispatcher.update.outer_middleware
+        manager.register(middleware)
+        self.addCleanup(manager.unregister, middleware)
+        for chat in (GROUP, PLAYER):
+            self.assertEqual(await self.command("/start", chat=chat), [])
+        masked = self.make_message(ADMIN, GROUP, "/parad")
+        masked["sender_chat"] = masked["chat"]
+        self.assertEqual(await self.send_update(message=masked), [])
+        calls = await self.command("/parad", ADMIN)
+        card = next(c for c in calls if isinstance(c, SendPhoto))
+        join = card.reply_markup.inline_keyboard[0][0].callback_data
+        denied = await self.callback(join, owner=ADMIN)
+        self.assertEqual(len(denied), 1)
+        self.assertIsInstance(denied[0], AnswerCallbackQuery)
+        self.assertTrue(denied[0].show_alert)
+        query = {
+            "id": "test", "from": self.make_message(PLAYER, GROUP, "")["from"],
+            "currency": "XTR", "total_amount": 1, "invoice_payload": "test",
+        }
+        denied = await self.send_update(pre_checkout_query=query)
+        self.assertIsInstance(denied[0], AnswerPreCheckoutQuery)
+        self.assertFalse(denied[0].ok)
+        self.assertIsNone(await game.get_user_data(PLAYER))
+        joined = await self.callback(join, player=ADMIN + 1, owner=ADMIN)
+        self.assertIn("2/15", next(c.text for c in joined if isinstance(c, EditMessageText)))
+        self.assertEqual((await activity.summary())["users"]["total"], 2)
+
     async def test_bundled_photos_can_be_uploaded_from_any_directory(self):
         items = ROOFS + TRAINS + SHELTERS + ABANDONMENTS
         counts = await game.collection_counts(PLAYER)
         self.assertEqual(sum(total for _, total in counts.values()), 142)
-        files = [r["photo"] for r in items if r["photo"].startswith("photos/")]
-        self.assertEqual(len(files), 34)
+        files = [r["photo"] for r in items]
+        self.assertEqual(len(files), 142)
         with tempfile.TemporaryDirectory() as workdir, chdir(workdir):
             for filename in files:
                 with self.subTest(filename=filename):
                     image = telegram_photo(filename)
                     self.assertIsInstance(image, FSInputFile)
                     chunks = [chunk async for chunk in image.read(self.bot)]
-                    self.assertTrue(b"".join(chunks).startswith(b"\xff\xd8"))
+                    with Image.open(BytesIO(b"".join(chunks))) as img:
+                        self.assertEqual(img.format, "JPEG")
+                        img.load()
         self.assertIsNone(telegram_photo("photos/../main.py"))
 
     async def test_remote_photo_is_uploaded_as_jpeg(self):
@@ -166,6 +275,10 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         with Image.open(BytesIO(jpeg)) as image:
             self.assertEqual((image.format, image.size), ("JPEG", (1600, 800)))
         self.download_photo.return_value = BufferedInputFile(jpeg, "photo.jpg")
+        self.enterContext(patch.object(game, "play_action", return_value={
+            "photo": "https://cdn.spbguru.ru/custom.jpg", "name": "Новая электричка",
+            "xp": 1, "prim": False, "new": False,
+        }))
         calls = await self.command("/ride")
         photo = next(call for call in calls if isinstance(call, SendPhoto))
         self.assertIsInstance(photo.photo, BufferedInputFile)
@@ -174,7 +287,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_outings_reuse_uploaded_photo_and_retry_if_id_is_invalid(self):
         self.enterContext(patch.object(game, "play_action", return_value={
-            "photo": EP2D_PHOTO, "name": "ЭП2Д", "xp": 1,
+            "photo": "https://cdn.spbguru.ru/custom.jpg", "name": "ЭП2Д", "xp": 1,
             "prim": False, "new": False,
         }))
 
@@ -229,6 +342,71 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertIn("Vokzal 1853", photo.caption)
         self.assertIn("Никонико962", photo.caption)
         self.download_photo.assert_not_awaited()
+
+    async def test_invalid_custom_id_uses_same_object_bundled_photo(self):
+        def reject_id(bot, method, **kwargs):
+            if isinstance(method, SendPhoto) and method.photo == "expired":
+                raise TelegramBadRequest(method, "Invalid file identifier")
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = reject_id
+        with patch.object(game, "play_action", return_value={
+            "photo": "expired", "name": "Vokzal 1853", "xp": 12,
+            "prim": False, "new": False,
+        }):
+            with self.assertLogs("bot.media", level="WARNING"):
+                calls = await self.command("/roof")
+        files = [c.photo for c in calls if isinstance(c, SendPhoto)]
+        self.assertEqual(files[1].filename, "vokzal_1853.jpg")
+        self.assertFalse(any(isinstance(c, SendMessage) for c in calls))
+
+    async def test_timer_publishes_to_original_photo_without_new_update(self):
+        def reply(bot, method, **kwargs):
+            if isinstance(method, SendPhoto):
+                return Message.model_construct(
+                    message_id=145, caption=method.caption, photo=[PhotoSize(
+                        file_id="photo", file_unique_id="unique", width=10, height=10,
+                    )],
+                )
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = reply
+        with patch("database.parades.time", return_value=1000):
+            message = self.make_message(PLAYER, GROUP, "/parad")
+            message["from"]["username"] = "organizer"
+            calls = await self.send_update(message=message)
+            card = next(c for c in calls if isinstance(c, SendPhoto))
+            await self.callback(card.reply_markup.inline_keyboard[0][0].callback_data,
+                                player=PLAYER + 1, photo=True)
+        await base_run()
+        self.api.reset_mock()
+        with patch("database.parades.time", return_value=4599):
+            await parade_ui.finish_due(self.bot)
+            self.api.assert_not_awaited()
+        with patch("database.parades.time", return_value=4600):
+            await parade_ui.finish_due(self.bot)
+            await parade_ui.finish_due(self.bot)
+        self.api.assert_awaited_once()
+        edit = self.api.await_args.args[1]
+        self.assertIsInstance(edit, EditMessageCaption)
+        self.assertEqual((edit.chat_id, edit.message_id), (GROUP, 145))
+        self.assertIsNone(edit.reply_markup)
+        self.assertIn("Парад идёт", edit.caption)
+        await base_run()
+        self.api.reset_mock()
+        with patch("database.parades.time", return_value=4899):
+            await parade_ui.finish_due(self.bot)
+            self.api.assert_not_awaited()
+        with patch("database.parades.time", return_value=4900):
+            await parade_ui.finish_due(self.bot)
+            await parade_ui.finish_due(self.bot)
+        edited, sent = (call.args[1] for call in self.api.await_args_list)
+        self.assertIsInstance(edited, EditMessageCaption)
+        self.assertIsInstance(sent, SendMessage)
+        self.assertEqual((sent.chat_id, sent.reply_parameters.message_id), (GROUP, 145))
+        self.assertIn(f'<a href="tg://user?id={PLAYER}">@organizer</a>', sent.text)
+        self.assertIn(f'<a href="tg://user?id={PLAYER + 1}">Лена &amp; Коля</a>', sent.text)
+
 
     async def test_rejected_photo_keeps_reward_and_sends_result(self):
         def reject_photo(bot, method, **kwargs):
@@ -403,6 +581,9 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             ])
         for menu in menus:
             names = [entry.command for entry in menu.commands]
+            self.assertEqual("parad" in names, menu.scope.type in (
+                "default", "all_group_chats", "all_chat_administrators",
+            ))
             self.assertIn("buy", names)
             self.assertEqual("admin" in names, menu.scope.type == "chat")
             if menu.scope.type == "chat":
@@ -611,7 +792,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_version_is_available_only_to_admin(self):
-        expected = "Версия бота: 1.0b"
+        expected = "Версия бота: 1.1"
         calls = await self.command("/admin", player=ADMIN)
         reply = next(c for c in calls if isinstance(c, SendMessage))
         panel = reply.reply_markup
@@ -692,8 +873,8 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertTrue(any("✅" in c.text for c in calls
                             if isinstance(c, SendMessage)))
         calls = await self.command("/top chat")
-        self.assertTrue(any("Лена &amp; Коля" in c.text for c in calls
-                            if isinstance(c, SendMessage)))
+        self.assertTrue(any("Лена &amp; Коля" in c.rich_message.html for c in calls
+                            if isinstance(c, SendRichMessage)))
         calls = await self.command("/level")
         reply = next(c.text for c in calls if isinstance(c, SendMessage))
         self.assertIn("0/100", reply)
@@ -703,18 +884,26 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
     async def test_top_buttons_switch_between_global_and_chat_rankings(self):
         await self.command("/dig")
         calls = await self.command("/top")
-        global_top = next(c for c in calls if isinstance(c, SendMessage))
+        global_top = next(c for c in calls if isinstance(c, SendRichMessage))
+        table = global_top.rich_message.html
+        self.assertIn("<table bordered striped>", table)
+        self.assertIn("<th>№</th><th>Имя</th><th>Очки</th><th>Уровень</th>", table)
+        next_page = global_top.reply_markup.inline_keyboard[-1][-1].callback_data
+        calls = await self.callback(next_page)
+        roof = next(c.rich_message.html for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("Топ-3 по крышам", roof)
+        self.assertIn("Уровень</th>", roof)
         chat_button = global_top.reply_markup.inline_keyboard[0][0]
         self.assertEqual(chat_button.text, "Топ чата")
 
         calls = await self.callback(chat_button.callback_data)
         chat_top = next(c for c in calls if isinstance(c, EditMessageText))
-        self.assertIn("Топ-10 этого чата", chat_top.text)
-        self.assertIn("Лена &amp; Коля", chat_top.text)
+        self.assertIn("Топ-10 этого чата", chat_top.rich_message.html)
+        self.assertIn("Лена &amp; Коля", chat_top.rich_message.html)
         back = chat_top.reply_markup.inline_keyboard[0][0]
         calls = await self.callback(back.callback_data)
         returned = next(c for c in calls if isinstance(c, EditMessageText))
-        self.assertEqual(returned.text, global_top.text)
+        self.assertEqual(returned.rich_message, global_top.rich_message)
         self.assertEqual(returned.reply_markup, global_top.reply_markup)
 
         self.member_type = ChatMemberLeft

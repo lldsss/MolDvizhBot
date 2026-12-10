@@ -1,6 +1,6 @@
 import asyncio
 import logging
-from html import escape, unescape
+from html import escape
 from random import choice
 
 from aiogram import Bot, F, Router
@@ -20,12 +20,13 @@ from aiogram.fsm.state import State, StatesGroup
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
+    InputRichMessage,
     Message,
     User,
 )
 
 from bot import keyboards as kb
-from bot import object_editor, promo_editor, shop, sponsors
+from bot import object_editor, parades, promo_editor, shop, sponsors
 from bot.activity import TrackActivity
 from bot.config import (
     ACTIONS,
@@ -34,7 +35,7 @@ from bot.config import (
     COLLECTIONS,
 )
 from bot.media import reply_with_catalog_photo
-from database import activity
+from database import activity, parades as parade_db
 from database import requests as rq
 
 router = Router()
@@ -159,7 +160,7 @@ async def prepare_player(
     if not await check_player_access(message, player, welcome=welcome):
         return None
     await rq.register_player(
-        player.id, player.full_name, message.chat.id, message.chat.full_name
+        player.id, player.full_name, message.chat.id, message.chat.full_name, player.username
     )
     return player
 
@@ -214,6 +215,7 @@ async def command_start(message: Message, command: CommandObject) -> None:
         "🚆 /ride — поезда\n"
         "🏚 /stalk — заброшенные объекты\n"
         "🔦 /dig — подземелья\n\n"
+        "🎉 /parad — собрать парад от 2 до 15 игроков\n\n"
         "<b>🧭 Дневник игрока</b>\n"
         "👤 /me — профиль\n"
         "📖 /collection — объекты\n"
@@ -271,8 +273,46 @@ async def go(message: Message, command: CommandObject) -> None:
         counts = await rq.collection_counts(player.id)
         found, total = counts[action]
         caption += f"\n✨ Новый объект в коллекции! {found}/{total}\n📖 /collection"
-    if not await reply_with_catalog_photo(message, result["photo"], caption):
+    if not await reply_with_catalog_photo(
+        message, result["photo"], caption, category=action, name=result["name"],
+    ):
         await message.reply(caption, parse_mode="HTML")
+
+
+@router.message(Command("parad"))
+async def command_parade(message: Message) -> None:
+    if message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP):
+        await message.answer("Собрать парад можно в группе", reply_markup=kb.add_group)
+        return
+    player = await prepare_player(message)
+    if player is None:
+        return
+    parade = await parade_db.create(message.chat.id, message.message_id, player.id)
+    if isinstance(parade, str):
+        await message.reply(parade)
+        return
+    if parade is None:
+        await message.reply("Для твоего уровня сейчас нет доступных объектов")
+        return
+    await parades.publish(message, parade)
+
+
+@router.callback_query(parades.ParadeButton.filter())
+async def parade_button(
+    callback: CallbackQuery, callback_data: parades.ParadeButton,
+) -> None:
+    message = callback.message
+    if (not isinstance(message, Message) or message.forward_origin
+            or message.chat.type not in (ChatType.GROUP, ChatType.SUPERGROUP)
+            or callback.from_user.is_bot):
+        await callback.answer("Открой исходную карточку парада в группе")
+        return
+    if callback_data.action not in ("leave", "cancel") and not await check_player_access(
+        message, callback.from_user
+    ):
+        await callback.answer("Для игры нужна подписка")
+        return
+    await parades.handle_button(callback, callback_data, message)
 
 
 @router.message(Command("me"))
@@ -627,51 +667,37 @@ async def level_up(callback: CallbackQuery) -> None:
     )
 
 
-async def global_top_pages() -> list[str]:
-    rankings = await rq.get_global_top()
-    medals = ("🥇", "🥈", "🥉")
-    sections = []
-    for category, title in RANKINGS.items():
-        lines = [f"<b>{title}</b>"]
-        for place, entry in enumerate(rankings[category], start=1):
-            medal = medals[place - 1] if place <= len(medals) else f"{place}."
-            name = escape(entry["name"][:129])
-            line = f"{medal} {name} — {format_xp_word(entry['xp'])}"
-            if category == "total":
-                line += f" (⭐ ур. {entry['level']})"
-            lines.append(line)
-        sections.append("\n".join(lines))
-    # Each section fits Telegram's limit on its own, even with long names.
-    pages = []
-    page = ""
-    for section in sections:
-        candidate = f"{page}\n\n{section}" if page else section
-        if len(unescape(candidate).encode("utf-16-le")) > 2 * 4096:
-            pages.append(page)
-            page = section
-        else:
-            page = candidate
-    pages.append(page)
-    return pages
+def ranking_table(title: str, entries: list[dict]) -> InputRichMessage:
+    parts = [f"<h2>{escape(title)}</h2>"]
+    if entries:
+        parts.append("<table bordered striped><tr><th>№</th><th>Имя</th>"
+                     "<th>Очки</th><th>Уровень</th></tr>")
+        for place, entry in enumerate(entries, 1):
+            name = escape(entry["name"])
+            parts.append(
+                f'<tr><td align="center">{place}</td><td>{name}</td>'
+                f'<td align="center"><b>{entry["xp"]}</b></td>'
+                f'<td align="center">{entry["level"]}</td></tr>'
+            )
+        parts.append("</table>")
+    else:
+        parts.append("<p>Пока нет результатов. Отправляйся на первую вылазку!</p>")
+    return InputRichMessage(html="".join(parts), skip_entity_detection=True)
 
 
 async def top_view(
     message: Message, selection: TopPage
-) -> tuple[str, InlineKeyboardMarkup | None]:
+) -> tuple[InputRichMessage, InlineKeyboardMarkup | None]:
     if selection.ranking == "chat":
         entries = await rq.get_chat_top(message.chat.id)
-        lines = ["<b>🏆 Топ-10 этого чата</b>", "Очки за вылазки и промокоды", ""]
-        for place, entry in enumerate(entries, 1):
-            name = escape(entry["name"][:129])
-            lines.append(f"{place}. {name} — {format_xp_word(entry['xp'])}")
-        if not entries:
-            lines.append("Пока нет результатов\nОтправляйся на первую вылазку!")
-        return "\n".join(lines), kb.menu(
+        return ranking_table("🏆 Топ-10 этого чата", entries), kb.menu(
             [("‹ Общий топ", TopPage(ranking="global").pack())]
         )
 
-    pages = await global_top_pages()
-    page = min(selection.page, len(pages))
+    rankings = await rq.get_global_top()
+    categories = list(RANKINGS)
+    page = min(selection.page, len(categories))
+    category = categories[page - 1]
     rows = []
     if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         rows.append([("Топ чата", TopPage(ranking="chat").pack())])
@@ -679,12 +705,12 @@ async def top_view(
     if page > 1:
         previous = TopPage(ranking="global", page=page - 1).pack()
         navigation.append(("‹ Назад", previous))
-    if page < len(pages):
+    if page < len(categories):
         following = TopPage(ranking="global", page=page + 1).pack()
         navigation.append(("Дальше ›", following))
     if navigation:
         rows.append(navigation)
-    return pages[page - 1], kb.menu(*rows) if rows else None
+    return ranking_table(RANKINGS[category], rankings[category]), kb.menu(*rows) if rows else None
 
 
 @router.message(Command("top"))
@@ -697,8 +723,8 @@ async def command_top(message: Message, command: CommandObject) -> None:
             await message.reply("Открой /top в группе и нажми «Топ чата»")
             return
         ranking = "chat"
-    text, keyboard = await top_view(message, TopPage(ranking=ranking))
-    await message.reply(text, parse_mode="HTML", reply_markup=keyboard)
+    table, keyboard = await top_view(message, TopPage(ranking=ranking))
+    await message.reply_rich(table, reply_markup=keyboard)
 
 
 @router.callback_query(TopPage.filter())
@@ -717,9 +743,9 @@ async def browse_top(callback: CallbackQuery, callback_data: TopPage) -> None:
     await callback.answer()
     if not await check_player_access(message, callback.from_user):
         return
-    text, keyboard = await top_view(message, callback_data)
+    table, keyboard = await top_view(message, callback_data)
     try:
-        await message.edit_text(text, parse_mode="HTML", reply_markup=keyboard)
+        await message.edit_text(rich_message=table, reply_markup=keyboard)
     except TelegramBadRequest as error:
         if "message is not modified" not in error.message:
             raise

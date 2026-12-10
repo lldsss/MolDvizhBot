@@ -9,7 +9,7 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from database import base, purchases
+from database import base, parades, purchases
 from database import requests as game
 from database.base import base_run
 from telegram_catalog.objects import (
@@ -26,6 +26,155 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     def execute(self, query, *parameters):
         with closing(sqlite3.connect(self.path)) as conn, conn:
             return conn.execute(query, parameters).fetchall()
+
+    async def finish_running(self, running):
+        self.assertIsNone(running.result_xp)
+        with patch.object(parades, "time", return_value=running.result_at):
+            result = await parades.finish_due(running.id)
+        return result[0]
+
+    async def test_parade_fills_once_with_concurrent_joins(self):
+        await base_run()
+        await game.user_register(1, "Автор")
+        for table in base.OBJECT_TABLES.values():
+            self.execute(f"UPDATE {table} SET prim = 75")
+        lobby = await parades.create(-10, 5, 1)
+        self.assertEqual(lobby.base_risk, 75)
+        table = base.OBJECT_TABLES[lobby.category]
+        self.execute(f"UPDATE {table} SET prim = 1 WHERE name = ?", lobby.object_name)
+        self.assertEqual(lobby, await parades.create(-10, 5, 1))
+
+        async def press(user, action="join", chat=-10):
+            return await parades.participate(lobby.id, chat, user, str(user), action)
+
+        self.assertIsNone((await press(2, chat=-11))[0])
+        self.assertIsNone((await press(1, "start"))[0].result_xp)
+        self.assertEqual((await press(1))[0].members, [1])
+        for player in range(2, 15):
+            joined, _ = await press(player)
+            self.assertEqual(joined.risk, min(90, 75 + 3 * (player - 2)))
+            self.assertEqual((joined.reward, joined.penalty), (10 * player, 5 * player))
+        await base_run()
+        results = await asyncio.gather(press(15), press(16), press(15))
+        self.assertTrue(all(result.result_xp is None for result, _ in results))
+        with patch.object(parades, "randrange", return_value=0) as roll:
+            running, _ = await press(1, "start")
+            repeated, _ = await press(1, "start")
+            self.assertEqual(repeated.result_at, running.result_at)
+            roll.assert_not_called()
+            final = await self.finish_running(running)
+            roll.assert_called_once_with(100)
+        self.assertEqual((len(final.members), final.risk, final.result_xp), (15, 90, -75))
+        await press(1, "start")
+        self.assertEqual(self.execute("SELECT COUNT(*) FROM users"), [(15,)])
+        self.assertEqual(
+            self.execute(f"SELECT DISTINCT xp_total, xp_{final.category} FROM users"),
+            [(-75, -75)],
+        )
+        self.assertEqual(self.execute(
+            "SELECT COUNT(*) FROM chat_scores WHERE chat_id = -10 AND xp = -75"
+        ), [(15,)])
+        self.assertEqual(self.execute(
+            "SELECT COUNT(*) FROM discoveries WHERE name = ?", lobby.object_name
+        ), [(15,)])
+
+    async def test_four_hour_parade_cooldown_for_all_players_across_chats(self):
+        await base_run()
+        for player in (1, 2, 3):
+            await game.user_register(player, str(player))
+        with patch.object(parades, "time", return_value=1000):
+            first = await parades.create(-10, 1, 1)
+            other = await parades.create(-20, 1, 3)
+            joined = await asyncio.gather(*(
+                parades.participate(p.id, chat, 2, "Игрок", "join")
+                for p, chat in ((first, -10), (other, -20))
+            ))
+            self.assertEqual(sum(p is not None for p, _ in joined), 1)
+            if joined[1][0]:
+                first, other = other, first
+            owner = first.members[0]
+            chat = -10 if owner == 1 else -20
+            other_chat = -20 if owner == 1 else -10
+            self.assertIsInstance(await parades.create(-30, 2, 2), str)
+        with patch.object(parades, "time", return_value=1200):
+            await parades.participate(first.id, chat, owner, str(owner), "start")
+            self.assertIsInstance(await parades.create(-30, 2, owner), str)
+        with patch.object(parades, "time", return_value=1500):
+            for player in (owner, 2):
+                self.assertIn("4 ч 0 мин 0 с", await parades.create(-30, 2, player))
+                _, notice = await parades.participate(other.id, other_chat, player, "", "join")
+                self.assertIn("4 ч 0 мин 0 с", notice)
+        await base_run()
+        with patch.object(parades, "time", return_value=15899):
+            self.assertIn("0 ч 0 мин 1 с", await parades.create(-30, 2, 2))
+        with patch.object(parades, "time", return_value=15900):
+            next_parade = await parades.create(-30, 2, 2)
+            result, _ = await parades.participate(next_parade.id, -30, owner, "Автор", "join")
+            self.assertEqual(result.members, [2, owner])
+
+    async def test_parade_cooldown_after_delayed_autostart_or_cancellation(self):
+        await base_run()
+        for player in (1, 2, 3):
+            await game.user_register(player, str(player))
+        with patch.object(parades, "time", return_value=100):
+            first = await parades.create(-10, 1, 1)
+            await parades.participate(first.id, -10, 2, "Второй", "join")
+            await parades.create(-20, 1, 3)
+        with patch.object(parades, "time", return_value=7300):
+            self.assertIn("3 ч 5 мин 0 с", await parades.create(-30, 10, 1))
+            self.assertIsInstance(await parades.create(-30, 11, 3), parades.Parade)
+
+    async def test_deadline_rejects_late_join_and_cancels_solo(self):
+        await base_run()
+        await game.user_register(1, "Автор")
+        with patch.object(parades, "time", return_value=200):
+            parade = await parades.create(-10, 1, 1)
+        self.assertEqual(parade.deadline, 3800)
+        with patch.object(parades, "time", return_value=3800):
+            await asyncio.gather(
+                parades.participate(parade.id, -10, 2, "Второй", "join"),
+                parades.finish_due(parade.id),
+            )
+        state = await parades.create(-10, 1, 1)
+        self.assertEqual((state.result_xp, state.members), (0, [1]))
+        self.assertEqual((await game.get_user_data(1))["xp_total"], 0)
+        self.assertIsNone(await game.get_user_data(2))
+
+    async def test_legacy_parade_uses_catalog_risk_and_caps_roll(self):
+        self.execute(
+            "CREATE TABLE parades (id INTEGER PRIMARY KEY, chat_id INTEGER, "
+            "command_id INTEGER, category TEXT, object_name TEXT, members TEXT, "
+            "result_xp INTEGER, UNIQUE(chat_id, command_id))"
+        )
+        self.execute(
+            "INSERT INTO parades VALUES (1, -10, 5, 'ride', 'ЭП2Д', '[1]', NULL)"
+        )
+        self.execute(
+            "CREATE TABLE objects_ride (name TEXT PRIMARY KEY, prim INTEGER, "
+            "xp INTEGER, last_level INTEGER, photo TEXT)"
+        )
+        self.execute("INSERT INTO objects_ride VALUES ('ЭП2Д', 99, 50, 5, '')")
+        await base_run()
+        await game.user_register(1, "Автор")
+        self.execute("UPDATE objects_ride SET prim = 0")
+        await base_run()
+        lobby, _ = await parades.participate(1, -10, 2, "Второй", "join")
+        self.assertEqual((lobby.base_risk, lobby.risk), (99, 90))
+        with patch.object(parades, "randrange", return_value=90):
+            running, _ = await parades.participate(1, -10, 1, "Автор", "start")
+            final = await self.finish_running(running)
+        self.assertEqual(final.result_xp, 20)
+
+    async def test_test_database_is_separate_from_existing_game(self):
+        await base_run()
+        await game.user_register(1, "Игрок")
+        base.use_test_database()
+        await base_run()
+        self.assertIsNone(await game.get_user_data(1))
+        await game.user_register(2, "Тестировщик")
+        self.assertEqual(self.execute("SELECT tg_id FROM users"), [(1,)])
+        with self.assertRaises(SystemExit):
+            base.use_test_database()
 
     async def test_photo_migration_replaces_old_catalog_links(self):
         await base_run()
@@ -219,6 +368,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
             "objects_stalk",
             "objects_dig",
         )
+        self.assertEqual(len({target for _, target in levels}), 10)
         for next_level, target in levels:
             available = set()
             for table in tables:
@@ -230,6 +380,23 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                 self.assertTrue(objects, (table, next_level))
                 available.update(row[0] for row in objects)
             self.assertIn(target, available)
+
+    async def test_repeated_level_targets_upgrade_without_losing_progress(self):
+        await base_run()
+        self.execute("UPDATE levels SET object = 'ЖК Дом на Беговой' WHERE level >= 3")
+        self.execute("UPDATE levels SET xp = 320 WHERE level = 3")
+        self.execute("UPDATE levels SET object = 'Казанский собор' WHERE level = 4")
+        self.execute("UPDATE objects_roof SET min_level = 10 WHERE name = 'Главное здание МГУ'")
+        await game.user_register(1, "Игрок")
+        self.execute("UPDATE users SET level = 2, object_status = 1")
+        await base_run()
+        await base_run()
+        progress = await game.get_level_progress(1)
+        self.assertEqual(progress["requirements"], {"xp": 320, "object": "Заброшенная обсерватория"})
+        self.assertEqual(progress["commands"], ["stalk"])
+        self.assertTrue(progress["status"]["object"])
+        self.assertEqual(self.execute("SELECT object FROM levels WHERE level IN (4, 8) ORDER BY level"),
+                         [("Казанский собор",), ("ЖК Дом на Беговой",)])
 
     async def test_event_cannot_block_actions_or_level_target(self):
         await base_run()
@@ -297,3 +464,8 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         ranking = await game.get_global_top()
         self.assertEqual(ranking["total"][0]["xp"], 20)
         self.assertEqual(ranking["ride"][0]["xp"], 3)
+        lobby = await parades.create(-10, 1, 1)
+        await parades.participate(lobby.id, -10, 2, "Второй", "join")
+        running, _ = await parades.participate(lobby.id, -10, 1, "Игрок", "start")
+        final = await self.finish_running(running)
+        self.assertEqual((await game.get_user_data(1))["xp_total"], 20 + final.result_xp)

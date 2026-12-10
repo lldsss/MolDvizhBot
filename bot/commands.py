@@ -27,6 +27,7 @@ GROUP_COMMANDS = [
     BotCommand(command="stalk", description="🏚 Исследовать заброшку"),
     BotCommand(command="dig", description="🔦 Исследовать подземелье"),
     BotCommand(command="ride", description="🚆 Проехать на поезде"),
+    BotCommand(command="parad", description="🎉 Собрать парад"),
     BotCommand(command="me", description="👤 Посмотреть профиль"),
     BotCommand(command="collection", description="📖 Открыть коллекцию"),
     BotCommand(command="level", description="⭐ Посмотреть условия повышения"),

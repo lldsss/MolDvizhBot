@@ -42,6 +42,22 @@ OBJECT_TABLES = {
 
 SCHEMA = (
     """
+    CREATE TABLE IF NOT EXISTS parades (
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER NOT NULL, command_id INTEGER NOT NULL,
+        category TEXT NOT NULL, object_name TEXT NOT NULL,
+        members TEXT NOT NULL, result_xp INTEGER, base_risk INTEGER NOT NULL,
+        deadline INTEGER NOT NULL, result_at INTEGER, card_id INTEGER, photo_suffix TEXT,
+        cancelled_by_owner INTEGER NOT NULL DEFAULT 0,
+        notified INTEGER NOT NULL DEFAULT 0, UNIQUE (chat_id, command_id)
+    )
+    """,
+    """
+    CREATE TABLE IF NOT EXISTS parade_cooldowns (
+        user_id INTEGER PRIMARY KEY, available_at INTEGER NOT NULL
+    )
+    """,
+    """
     CREATE TABLE IF NOT EXISTS sponsor_channels (
         chat_id INTEGER PRIMARY KEY, name TEXT NOT NULL, url TEXT NOT NULL
     )
@@ -84,7 +100,7 @@ SCHEMA = (
     """
     CREATE TABLE IF NOT EXISTS users (
         tg_id INTEGER PRIMARY KEY,
-        name TEXT NOT NULL, last_laz_time INTEGER NOT NULL,
+        name TEXT NOT NULL, username TEXT, last_laz_time INTEGER NOT NULL,
         level INTEGER NOT NULL, object_status BOOLEAN NOT NULL,
         xp_total INTEGER NOT NULL, xp_roof INTEGER NOT NULL,
         xp_ride INTEGER NOT NULL, xp_dig INTEGER NOT NULL,
@@ -140,6 +156,16 @@ def _database_path() -> Path:
     if PROJECT_DIR == Path("/app"):
         return PROJECT_DIR / "data" / "db.sqlite3"
     return PROJECT_DIR / "db.sqlite3"
+
+
+def use_test_database() -> None:
+    production = _database_path().resolve()
+    test_path = production.with_name("db.test.sqlite3").resolve()
+    if test_path == production or (
+        test_path.exists() and production.exists() and test_path.samefile(production)
+    ):
+        raise SystemExit("Для тест-бота нужна отдельная база db.test.sqlite3.")
+    os.environ["BOT_DB_PATH"] = str(test_path)
 
 
 def _run_transaction(function, write, timeout, args, kwargs):
@@ -198,6 +224,10 @@ def _initialize_catalog(connection, category, objects):
             if item["name"].strip()
         ),
     )
+    connection.executemany(
+        f"UPDATE {table} SET photo = :photo WHERE name = :name AND photo = :legacy_photo",
+        (item for item in objects if "legacy_photo" in item),
+    )
 
 
 @transaction(write=True)
@@ -228,6 +258,46 @@ def _initialize(connection) -> None:
         ("stalk", ABANDONMENTS),
     ):
         _initialize_catalog(connection, category, objects)
+
+    columns = connection.execute("PRAGMA table_info(parades)")
+    if "base_risk" not in {row["name"] for row in columns}:
+        # Для удалённых из каталога объектов сохраняем прежний базовый риск.
+        connection.execute(
+            "ALTER TABLE parades ADD COLUMN base_risk INTEGER NOT NULL DEFAULT 20"
+        )
+        for category, table in OBJECT_TABLES.items():
+            connection.execute(
+                f"UPDATE parades SET base_risk = COALESCE(("
+                f"SELECT prim FROM {table} WHERE name = parades.object_name"
+                "), 20) WHERE category = ? AND result_xp IS NULL",
+                (category,),
+            )
+
+    columns = {row["name"] for row in connection.execute("PRAGMA table_info(parades)")}
+    if "cancelled_by_owner" not in columns:
+        connection.execute("ALTER TABLE parades ADD COLUMN cancelled_by_owner INTEGER NOT NULL DEFAULT 0")
+    if "result_at" not in columns:
+        connection.execute("ALTER TABLE parades ADD COLUMN result_at INTEGER")
+    if "username" not in {row["name"] for row in connection.execute("PRAGMA table_info(users)")}:
+        connection.execute("ALTER TABLE users ADD COLUMN username TEXT")
+    if "deadline" not in columns:
+        # Старые наборы получают час с обновления: время их создания неизвестно.
+        connection.execute("ALTER TABLE parades ADD COLUMN deadline INTEGER")
+        connection.execute("ALTER TABLE parades ADD COLUMN card_id INTEGER")
+        connection.execute("ALTER TABLE parades ADD COLUMN photo_suffix TEXT")
+        connection.execute("ALTER TABLE parades ADD COLUMN notified INTEGER NOT NULL DEFAULT 0")
+        connection.execute(
+            "UPDATE parades SET deadline = CAST(strftime('%s','now') AS INTEGER) + 3600, "
+            "notified = (result_xp IS NOT NULL)"
+        )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_parade_deadline ON parades(deadline) "
+        "WHERE result_xp IS NULL"
+    )
+    connection.execute(
+        "CREATE INDEX IF NOT EXISTS idx_parade_pending ON parades(id) "
+        "WHERE notified = 0 AND result_xp IS NOT NULL"
+    )
 
     # Update catalog defaults while preserving administrator uploads.
     connection.execute(
@@ -269,6 +339,23 @@ def _initialize(connection) -> None:
         ON CONFLICT(level) DO NOTHING
         """,
         LEVELS,
+    )
+    # Заменяем прежнюю повторяющуюся цель, сохраняя свои настройки каталогов
+    # и уже выполненное игроками условие повышения.
+    catalog = " UNION ALL ".join(
+        f"SELECT name, min_level, last_level FROM {table}"
+        for table in OBJECT_TABLES.values()
+    )
+    connection.executemany(
+        f"""
+        UPDATE levels SET object = :object
+        WHERE level = :level AND object = 'ЖК Дом на Беговой'
+          AND EXISTS (
+              SELECT 1 FROM ({catalog}) WHERE name = :object
+              AND (:level - 1) BETWEEN min_level AND last_level
+          )
+        """,
+        (target for target in LEVELS if 3 <= target["level"] <= 10),
     )
     connection.execute(
         """
