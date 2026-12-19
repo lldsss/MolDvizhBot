@@ -187,7 +187,8 @@ def member_profiles(connection, parade_id: int) -> list:
 def bind_card(connection, parade_id: int, card_id: int, photo_suffix: str | None):
     connection.execute(
         "UPDATE parades SET card_id = ?, photo_suffix = ? "
-        "WHERE id = ? AND card_id IS NULL", (card_id, photo_suffix, parade_id)
+        "WHERE id = ? AND (card_id IS NULL OR (card_id = ? AND photo_suffix IS NULL))",
+        (card_id, photo_suffix, parade_id, card_id)
     )
 
 

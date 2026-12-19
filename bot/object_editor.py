@@ -15,6 +15,14 @@ from bot.media import resolve_catalog_photo
 from database import requests as rq
 
 PAGE_SIZE = 8
+TYPES = tuple(COLLECTIONS)
+FIELDS = {
+    "xp": ("Награда", 1, 1_000_000),
+    "prim": ("Риск, %", 0, 100),
+    "min_level": ("Мин. уровень", 0, 1000),
+    "last_level": ("Макс. уровень", 0, 1000),
+}
+STEPS = (-10, -1, 1, 10)
 
 
 class ObjectPanel(CallbackData, prefix="objects"):
@@ -25,8 +33,11 @@ class ObjectPanel(CallbackData, prefix="objects"):
 
 
 class Editor(StatesGroup):
+    search = State()
     name = State()
     parameters = State()
+    field = State()
+    rename = State()
     photo = State()
     confirm = State()
 
@@ -50,31 +61,47 @@ async def show_categories(message: Message, state: FSMContext) -> None:
     )
 
 
-async def show_objects(message: Message, state: FSMContext, category: str,
-                       page: int = 0) -> None:
+async def show_objects(
+    message: Message, state: FSMContext, category: str, page: int = 0,
+    *, query: str = "", edit: bool = False,
+) -> None:
     await state.clear()
-    names = await rq.browse_objects(category, page, PAGE_SIZE)
+    names = await rq.browse_objects(category, page, PAGE_SIZE, query)
     token = token_hex(6)
     await state.set_data({"category": category, "names": names[:PAGE_SIZE],
-                          "token": token})
+                          "token": token, "query": query})
     rows = [[button(name[:56], "edit", category, index, token)]
             for index, name in enumerate(names[:PAGE_SIZE])]
     nav = []
     if page:
-        nav.append(button("‹ Назад", "list", category, page - 1))
+        nav.append(button("‹ Назад", "page", category, page - 1, token))
     if len(names) > PAGE_SIZE:
-        nav.append(button("Дальше ›", "list", category, page + 1))
+        nav.append(button("Дальше ›", "page", category, page + 1, token))
     if nav:
         rows.append(nav)
     text = f"<b>{COLLECTIONS[category]}</b>\nСтраница {page + 1}"
+    if query:
+        text += f"\nПоиск по названию «{escape(query)}»"
+        rows.append([button("Все объекты", "list", category)])
     if not names:
-        text += "\nЗдесь пока нет объектов"
-    await message.answer(
+        text += "\nОбъекты не найдены"
+    rows.append([button("🔎 Найти объект", "search", category, token=token)])
+    send = message.edit_text if edit else message.answer
+    await send(
         text, parse_mode="HTML",
         reply_markup=kb.menu(
             *rows, [button("➕ Добавить объект", "new", category)], [CATEGORIES],
         ),
     )
+
+
+async def enter_search(message: Message, state: FSMContext) -> None:
+    query = (message.text or "").strip()
+    if not query or len(query) > 120 or not query.isprintable():
+        await message.answer("Введите часть названия в одну строку, до 120 символов")
+        return
+    category = (await state.get_data())["category"]
+    await show_objects(message, state, category, query=query)
 
 
 async def begin_new(message: Message, state: FSMContext, category: str) -> None:
@@ -97,31 +124,105 @@ async def enter_name(message: Message, state: FSMContext) -> None:
             reply_markup=kb.menu([button("Отмена", "list", category)]),
         )
         return
-    await choose_object(message, state, category, name)
+    if await state.get_state() == Editor.rename.state:
+        await state.update_data(name=name)
+        await show_card(message, state)
+    else:
+        await choose_object(message, state, category, name)
 
 
 async def choose_object(message: Message, state: FSMContext,
                         category: str, name: str) -> None:
     previous = await rq.get_object(category, name)
-    await state.set_data({"category": category, "name": name, "previous": previous})
-    await state.set_state(Editor.parameters)
-    rows = []
+    await state.set_data({
+        "category": category, "source": category, "name": name,
+        "previous": previous, **(previous or {}),
+    })
     if previous:
-        xp, risk = previous["xp"], previous["prim"]
-        low, high = previous["min_level"], previous["last_level"]
-        text = f"Сейчас: {xp} очков, риск {risk}%, уровни {low}–{high}"
-        token = token_hex(6)
-        await state.update_data(token=token)
-        rows.append([button("Оставить параметры", "params", category, token=token)])
-    else:
-        text = "Новый объект"
+        await show_card(message, state)
+        return
+    await state.set_state(Editor.parameters)
     await message.answer(
-        f"<b>{escape(name)}</b>\n{text}\n\n"
+        f"<b>{escape(name)}</b>\nНовый объект /{category}\n\n"
         "Введите очки, риск в процентах и диапазон уровней через пробел\n"
         "Например: <code>20 30 0 4</code>",
         parse_mode="HTML",
-        reply_markup=kb.menu(*rows, [button("Отмена", "list", category)]),
+        reply_markup=kb.menu([button("Отмена", "list", category)]),
     )
+
+
+async def show_card(message: Message, state: FSMContext, *, edit=False) -> None:
+    data = await state.update_data(token=token_hex(6))
+    await state.set_state(Editor.parameters)
+    category = data["category"]
+
+    def key(label: str, action: str, value: int = 0):
+        return button(label, action, category, value, data["token"])
+
+    types = [
+        key(("✓ " if item == category else "") + "/" + item, "type", index)
+        for index, item in enumerate(TYPES)
+    ]
+    fields = [
+        key(f"{label} · {data[field]}", "field", index)
+        for index, (field, (label, _, _)) in enumerate(FIELDS.items())
+    ]
+    send = message.edit_text if edit and not message.photo else message.answer
+    await send(
+        f"<b>{escape(data['name'])}</b>\n{COLLECTIONS[category]} /{category}\n\n"
+        "Выберите тип или параметр. Можно отправить сразу четыре числа "
+        "в порядке «очки риск мин. макс.».\n"
+        "Изменения вступят в силу после сохранения.",
+        parse_mode="HTML",
+        reply_markup=kb.menu(
+            types, fields[:2], fields[2:],
+            [key("✏️ Название", "rename"), key("📷 Фото", "photo")],
+            [key("Предпросмотр", "preview")],
+            [button("Отмена", "list", data["source"])],
+        ),
+    )
+
+
+def bounds(data: dict, field: str) -> tuple[int, int]:
+    _, low, high = FIELDS[field]
+    if field == "min_level":
+        high = data["last_level"]
+    if field == "last_level":
+        low = data["min_level"]
+    return low, high
+
+
+async def show_field(message: Message, state: FSMContext, field: str) -> None:
+    data = await state.update_data(field=field, token=token_hex(6))
+    await state.set_state(Editor.field)
+    low, high = bounds(data, field)
+    value = data[field]
+    steps = [
+        button(f"{step:+}", "adjust", data["category"], step, data["token"])
+        for step in STEPS if low <= value + step <= high
+    ]
+    rows = [steps] if steps else []
+    rows.append([button("Готово", "back", data["category"], token=data["token"])])
+    await message.edit_text(
+        f"<b>{escape(data['name'])}</b>\n{FIELDS[field][0]} — <b>{value}</b>\n"
+        f"Нажимайте кнопки или отправьте целое число от {low} до {high}.",
+        parse_mode="HTML", reply_markup=kb.menu(*rows),
+    )
+
+
+async def enter_field(message: Message, state: FSMContext) -> None:
+    data = await state.get_data()
+    field = data["field"]
+    low, high = bounds(data, field)
+    try:
+        value = int(message.text or "")
+        if not low <= value <= high:
+            raise ValueError
+    except ValueError:
+        await message.answer(f"Введите целое число от {low} до {high}")
+        return
+    await state.update_data({field: value})
+    await show_card(message, state)
 
 
 async def enter_parameters(message: Message, state: FSMContext) -> None:
@@ -153,7 +254,7 @@ async def ask_photo(message: Message, state: FSMContext, xp: int, risk: int,
     category = data["category"]
     await state.set_state(Editor.photo)
     rows = []
-    if (data["previous"] or {}).get("photo"):
+    if data.get("photo"):
         rows.append([button("Оставить фото", "keep", category, token=token)])
     rows.append([button("Без фото", "skip", category, token=token)])
     await message.answer(
@@ -176,7 +277,11 @@ async def preview(message: Message, state: FSMContext, picture: str) -> None:
     }
     draft["photo"] = picture
     code = "save_object_" + token_hex(8)
-    keyboard = kb.menu([("Сохранить", code)], [kb.CANCEL])
+    token = token_hex(6)
+    keyboard = kb.menu(
+        [("Сохранить", code)], [kb.CANCEL],
+        [button("‹ Изменить", "back", data["category"], token=token)],
+    )
     text = (
         f"<b>🗺 {escape(draft['name'])}</b>\n/{data['category']}\n\n"
         f"🎯 Награда <b>+{draft['xp']}</b>\n"
@@ -199,7 +304,9 @@ async def preview(message: Message, state: FSMContext, picture: str) -> None:
                 return
             text += "\nФото недоступно в предпросмотре"
         await message.answer(text, reply_markup=keyboard, parse_mode="HTML")
-    await state.update_data(draft=draft, confirm_code=code)
+    await state.update_data(
+        draft=draft, photo=picture, confirm_code=code, token=token,
+    )
     await state.set_state(Editor.confirm)
 
 
@@ -226,18 +333,77 @@ async def handle_button(callback: CallbackQuery, selection: ObjectPanel,
         return
     step = await state.get_state()
     names = data.get("names", [])
-    if action == "edit" and step is None and 0 <= value < len(names):
+    if action == "search" and step is None:
+        await callback.answer()
+        await state.set_state(Editor.search)
+        await message.edit_text(
+            "Введите название объекта или его часть",
+            reply_markup=kb.menu([button("Отмена", "list", category)]),
+        )
+    elif action == "page" and step is None and 0 <= value <= 10**8:
+        await callback.answer()
+        await show_objects(message, state, category, value, query=data["query"], edit=True)
+    elif action == "edit" and step is None and 0 <= value < len(names):
         await callback.answer()
         await choose_object(message, state, category, names[value])
-    elif action == "params" and step == Editor.parameters.state and data["previous"]:
+    elif action == "back" and step in (
+        Editor.field.state, Editor.rename.state, Editor.confirm.state,
+    ):
         await callback.answer()
-        old = data["previous"]
-        await ask_photo(message, state, old["xp"], old["prim"], old["min_level"],
-                        old["last_level"])
+        await show_card(message, state, edit=True)
+    elif step == Editor.parameters.state and "photo" in data:
+        await edit_card(callback, message, state, data, selection)
+    elif action == "adjust" and step == Editor.field.state and value in STEPS:
+        field = data["field"]
+        low, high = bounds(data, field)
+        updated = data[field] + value
+        if not low <= updated <= high:
+            await callback.answer("Значение вне диапазона")
+            return
+        await callback.answer()
+        await state.update_data({field: updated})
+        await show_field(message, state, field)
     elif action in ("keep", "skip") and step == Editor.photo.state:
         await callback.answer()
-        picture = (data["previous"] or {}).get("photo", "") if action == "keep" else ""
+        picture = data.get("photo", "") if action == "keep" else ""
         await preview(message, state, picture)
+    else:
+        await callback.answer("Эта кнопка устарела", show_alert=True)
+
+
+async def edit_card(
+    callback: CallbackQuery, message: Message, state: FSMContext,
+    data: dict, selection: ObjectPanel,
+) -> None:
+    action, value = selection.action, selection.value
+    if action == "type" and 0 <= value < len(TYPES):
+        category = TYPES[value]
+        if category == data["category"]:
+            await callback.answer("Этот тип уже выбран")
+            return
+        await callback.answer()
+        await state.update_data(category=category)
+        await show_card(message, state, edit=True)
+    elif action == "field" and 0 <= value < len(FIELDS):
+        await callback.answer()
+        await show_field(message, state, tuple(FIELDS)[value])
+    elif action == "rename":
+        await callback.answer()
+        token = token_hex(6)
+        await state.update_data(token=token)
+        await state.set_state(Editor.rename)
+        await message.edit_text(
+            "Введите новое название объекта",
+            reply_markup=kb.menu([
+                button("‹ Назад", "back", data["category"], token=token)
+            ]),
+        )
+    elif action == "photo":
+        await callback.answer()
+        await ask_photo(message, state, *(data[key] for key in FIELDS))
+    elif action == "preview":
+        await callback.answer()
+        await preview(message, state, data["photo"])
     else:
         await callback.answer("Эта кнопка устарела", show_alert=True)
 
@@ -250,9 +416,12 @@ async def confirm(callback: CallbackQuery, state: FSMContext) -> None:
         return
     category = data["category"]
     try:
-        await rq.save_object(category, data["draft"], data["previous"])
+        await rq.save_object(
+            category, data["draft"], data["previous"], source=data["source"]
+        )
     except ValueError as error:
         await callback.answer(str(error), show_alert=True)
+        return
     else:
         await callback.answer("Объект сохранён", show_alert=True)
     await state.clear()

@@ -3,6 +3,7 @@
 import asyncio
 import os
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from functools import wraps
 from pathlib import Path
@@ -21,6 +22,9 @@ from telegram_catalog.objects import (
 )
 
 PROJECT_DIR = Path(__file__).resolve().parents[1]
+# SQLite допускает только одну запись. Очередь исключает повторные ожидания
+# блокировки и оставляет общий пул свободным для чтения и отправки файлов.
+_WRITER = ThreadPoolExecutor(max_workers=1, thread_name_prefix="sqlite-write")
 EP2D_THUMBNAIL = quote(
     "ЭП2Д-0012,_Russia,_Moscow,_Moskva-Rizhskaya_-_Podmoskovnaya_stretch_"
     "(Trainpix_208508).jpg", safe=""
@@ -41,6 +45,12 @@ OBJECT_TABLES = {
 }
 
 SCHEMA = (
+    """
+    CREATE TABLE IF NOT EXISTS moved_objects (
+        category TEXT NOT NULL, name TEXT NOT NULL,
+        PRIMARY KEY (category, name)
+    )
+    """,
     """
     CREATE TABLE IF NOT EXISTS parades (
         id INTEGER PRIMARY KEY,
@@ -185,6 +195,10 @@ def transaction(*, write=False, timeout=15):
     def decorate(function):
         @wraps(function)
         async def run(*args, **kwargs):
+            if write:
+                return await asyncio.get_running_loop().run_in_executor(
+                    _WRITER, _run_transaction, function, write, timeout, args, kwargs
+                )
             return await asyncio.to_thread(
                 _run_transaction, function, write, timeout, args, kwargs
             )
@@ -212,6 +226,12 @@ def _initialize_catalog(connection, category, objects):
             f"ALTER TABLE {table} ADD COLUMN "
             "min_level INTEGER NOT NULL DEFAULT 0"
         )
+    # Перенос или переименование встроенной карточки переживает перезапуск.
+    moved = {
+        row["name"] for row in connection.execute(
+            "SELECT name FROM moved_objects WHERE category = ?", (category,)
+        )
+    }
     connection.executemany(
         f"""
         INSERT INTO {table} (name, prim, xp, min_level, last_level, photo)
@@ -221,7 +241,7 @@ def _initialize_catalog(connection, category, objects):
         (
             {"min_level": 0, **item}
             for item in objects
-            if item["name"].strip()
+            if item["name"].strip() and item["name"] not in moved
         ),
     )
     connection.executemany(

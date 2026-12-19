@@ -75,9 +75,11 @@ def delete_chat(connection, tg_id: int) -> None:
 
 
 @transaction()
-def get_global_top(connection) -> dict:
+def get_global_top(connection, ranking: str | None = None) -> dict:
     top = {}
     for category in ("total", *SCORE_NAMES):
+        if ranking is not None and category != ranking:
+            continue
         limit = 10 if category == "total" else 3
         rows = connection.execute(
             f"""
@@ -237,6 +239,7 @@ def play_action(
     _credit_chat(connection, chat_id, tg_id, xp)
     return {
         "new": bool(added),
+        "counts": _count_objects(connection, tg_id, action) if added else None,
         "name": obj["name"],
         "photo": obj["photo"],
         "prim": failed,
@@ -415,21 +418,36 @@ def get_chat_top(connection, chat_id) -> list:
     return [dict(row) for row in rows]
 
 
+def _count_objects(connection, user_id: int, category: str) -> tuple[int, int]:
+    table = OBJECT_TABLES[category]
+    row = connection.execute(
+        f"""
+        SELECT COUNT(d.name), COUNT(*) FROM {table} o
+        LEFT JOIN discoveries d ON d.name=o.name
+            AND d.category=? AND d.user_id=?
+        WHERE o.name != ''
+        """,
+        (category, user_id),
+    ).fetchone()
+    return row[0], row[1]
+
+
+def _counts(connection, user_id: int) -> dict:
+    return {key: _count_objects(connection, user_id, key) for key in OBJECT_TABLES}
+
+
 @transaction()
 def collection_counts(connection, user_id) -> dict:
-    counts = {}
-    for category, table in OBJECT_TABLES.items():
-        row = connection.execute(
-            f"""
-            SELECT COUNT(d.name), COUNT(*) FROM {table} o
-            LEFT JOIN discoveries d ON d.name=o.name
-                AND d.category=? AND d.user_id=?
-            WHERE o.name != ''
-            """,
-            (category, user_id),
-        ).fetchone()
-        counts[category] = tuple(row)
-    return counts
+    return _counts(connection, user_id)
+
+
+@transaction()
+def profile(connection, user_id: int) -> tuple[dict, dict]:
+    row = connection.execute(
+        "SELECT name, level, xp_total, xp_roof, xp_ride, xp_stalk, xp_dig "
+        "FROM users WHERE tg_id = ?", (user_id,)
+    ).fetchone()
+    return dict(row), _counts(connection, user_id)
 
 
 @transaction()
@@ -461,21 +479,60 @@ def get_object(connection, category, name):
 
 
 @transaction()
-def browse_objects(connection, category, page, page_size):
+def browse_objects(connection, category, page, page_size, search: str = ""):
     table = OBJECT_TABLES[category]
-    query = f"SELECT name FROM {table} WHERE name != '' ORDER BY name LIMIT ? OFFSET ?"
+    query = f"SELECT name FROM {table} WHERE name != ''"
+    params = []
+    if search:
+        # Встроенный SQLite lower() не меняет регистр кириллицы.
+        connection.create_function("casefold", 1, str.casefold)
+        query += " AND instr(casefold(name), ?) > 0"
+        params.append(search.casefold())
+    query += " ORDER BY name LIMIT ? OFFSET ?"
     return [
         row["name"] for row in connection.execute(
-            query, (page_size + 1, page * page_size)
+            query, (*params, page_size + 1, page * page_size)
         )
     ]
 
 
+def _move_object(connection, source: str, old_name: str, category: str, name: str):
+    if _object(connection, category, name):
+        raise ValueError("В выбранной категории уже есть объект с таким названием")
+    connection.execute(
+        f"DELETE FROM {OBJECT_TABLES[source]} WHERE name = ?", (old_name,)
+    )
+    connection.execute(
+        "INSERT OR IGNORE INTO moved_objects (category, name) VALUES (?, ?)",
+        (source, old_name),
+    )
+    # У игрока со старой базой обе отметки уже могут быть в коллекции.
+    connection.execute(
+        "UPDATE OR REPLACE discoveries SET category = ?, name = ? "
+        "WHERE category = ? AND name = ?",
+        (category, name, source, old_name),
+    )
+    connection.execute(
+        "UPDATE parades SET category = ?, object_name = ? "
+        "WHERE result_xp IS NULL AND category = ? AND object_name = ?",
+        (category, name, source, old_name),
+    )
+    if old_name != name:
+        connection.execute(
+            "UPDATE levels SET object = ? WHERE object = ?", (name, old_name)
+        )
+
+
 @transaction(write=True)
-def save_object(connection, category, draft, previous):
+def save_object(connection, category, draft, previous, *, source=None):
     table = OBJECT_TABLES[category]
-    if _object(connection, category, draft["name"]) != previous:
+    source = source or category
+    name = draft["name"]
+    old_name = previous["name"] if previous else name
+    if _object(connection, source, old_name) != previous:
         raise ValueError("Карточка изменилась. Откройте редактор заново")
+    if previous and (source, old_name) != (category, name):
+        _move_object(connection, source, old_name, category, name)
     blocked = connection.execute(
         """
         SELECT level FROM levels WHERE object = ?
@@ -499,17 +556,20 @@ def save_object(connection, category, draft, previous):
         draft,
     )
     if previous:
+        source_table = OBJECT_TABLES[source]
         gap = connection.execute(
             f"""
             SELECT level FROM (
                 SELECT 0 AS level UNION SELECT level FROM levels
             )
             WHERE level BETWEEN ? AND ? AND NOT EXISTS (
-                SELECT 1 FROM {table}
+                SELECT 1 FROM {source_table}
                 WHERE name != '' AND level BETWEEN min_level AND last_level
             ) LIMIT 1
             """,
             (previous["min_level"], previous["last_level"]),
         ).fetchone()
         if gap:
-            raise ValueError(f"На уровне {gap[0]} нужен хотя бы один объект")
+            raise ValueError(
+                f"На уровне {gap[0]} в /{source} нужен хотя бы один объект"
+            )

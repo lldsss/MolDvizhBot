@@ -19,6 +19,7 @@ from aiogram.methods import (
     AnswerCallbackQuery,
     AnswerPreCheckoutQuery,
     EditMessageCaption,
+    EditMessageMedia,
     EditMessageText,
     GetChat,
     GetChatMember,
@@ -189,6 +190,32 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         for player in (PLAYER, PLAYER + 1):
             self.assertEqual((await game.get_user_data(player))["xp_total"], 20)
 
+    async def test_missing_legacy_shelter_photo_and_existing_text_card(self):
+        from database.base import transaction
+
+        @transaction(write=True)
+        def legacy_shelter(connection):
+            for category in ("dig", "ride", "roof", "stalk"):
+                connection.execute(f"UPDATE objects_{category} SET min_level=10")
+            connection.execute(
+                "INSERT INTO objects_dig (name, prim, xp, min_level, last_level, photo) "
+                "VALUES ('Старое убежище без фото', 60, 20, 0, 9, '')"
+            )
+
+        await legacy_shelter()
+        calls = await self.command("/parad")
+        lobby = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertIn("Старое убежище без фото", lobby.caption)
+        self.assertTrue(lobby.caption.endswith(media.CATEGORY_PHOTO_NOTE))
+        self.assertEqual(lobby.photo.filename, "photo_1140230_0.jpg")
+        join = lobby.reply_markup.inline_keyboard[0][0]
+        calls = await self.callback(join.callback_data, player=PLAYER + 1)
+        edit = next(c for c in calls if isinstance(c, EditMessageMedia))
+        self.assertEqual(edit.media.media.filename, lobby.photo.filename)
+        self.assertTrue(edit.media.caption.endswith(media.CATEGORY_PHOTO_NOTE))
+        self.assertIn("2/15", edit.media.caption)
+        self.download_photo.assert_not_awaited()
+
     async def test_parade_roster_leave_and_owner_cancel(self):
         def buttons(method):
             return {b.text: b.callback_data for row in method.reply_markup.inline_keyboard for b in row}
@@ -247,15 +274,15 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertFalse(denied[0].ok)
         self.assertIsNone(await game.get_user_data(PLAYER))
         joined = await self.callback(join, player=ADMIN + 1, owner=ADMIN)
-        self.assertIn("2/15", next(c.text for c in joined if isinstance(c, EditMessageText)))
+        self.assertIn("2/15", next(c.media.caption for c in joined if isinstance(c, EditMessageMedia)))
         self.assertEqual((await activity.summary())["users"]["total"], 2)
 
     async def test_bundled_photos_can_be_uploaded_from_any_directory(self):
         items = ROOFS + TRAINS + SHELTERS + ABANDONMENTS
         counts = await game.collection_counts(PLAYER)
-        self.assertEqual(sum(total for _, total in counts.values()), 142)
+        self.assertEqual(sum(total for _, total in counts.values()), 177)
         files = [r["photo"] for r in items]
-        self.assertEqual(len(files), 142)
+        self.assertEqual(len(files), 177)
         with tempfile.TemporaryDirectory() as workdir, chdir(workdir):
             for filename in files:
                 with self.subTest(filename=filename):
@@ -792,7 +819,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_version_is_available_only_to_admin(self):
-        expected = "Версия бота: 1.1"
+        expected = "Версия бота: 1.1a"
         calls = await self.command("/admin", player=ADMIN)
         reply = next(c for c in calls if isinstance(c, SendMessage))
         panel = reply.reply_markup
@@ -971,6 +998,57 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
                             if isinstance(c, SendMessage)))
         await self.callback(new_code, player=ADMIN)
         self.assertEqual(await game.get_object("roof", name), obj)
+
+    async def test_inline_type_parameters_and_rename(self):
+        def find(calls, label):
+            return next(
+                button.callback_data
+                for call in calls if getattr(call, "reply_markup", None)
+                for row in call.reply_markup.inline_keyboard for button in row
+                if label in button.text
+            )
+
+        calls = await self.callback("admin_objects", ADMIN)
+        calls = await self.callback(find(calls, "Поезда"), ADMIN)
+        calls = await self.callback(find(calls, "Дальше"), ADMIN)
+        self.assertIn("Страница 2", next(
+            c.text for c in calls if isinstance(c, EditMessageText)
+        ))
+        await self.callback(find(calls, "Найти объект"), ADMIN)
+        calls = await self.command("ВРОр", ADMIN)
+        calls = await self.callback(find(calls, "Аврора"), ADMIN)
+        old = await game.get_object("ride", "Аврора")
+        for category in ("roof", "ride", "stalk", "dig"):
+            self.assertTrue(find(calls, "/" + category))
+        change = find(calls, "/dig")
+        calls = await self.callback(change, ADMIN)
+        stale = await self.callback(change, ADMIN)
+        self.assertIn("устарела", stale[0].text)
+        calls = await self.callback(find(calls, "Награда"), ADMIN)
+        calls = await self.callback(find(calls, "+10"), ADMIN)
+        calls = await self.callback(find(calls, "Готово"), ADMIN)
+        await self.callback(find(calls, "Риск"), ADMIN)
+        invalid = await self.command("101", ADMIN)
+        self.assertIn("от 0 до 100", invalid[0].text)
+        calls = await self.command("32", ADMIN)
+        await self.callback(find(calls, "Название"), ADMIN)
+        calls = await self.command("А & Б", ADMIN)
+        calls = await self.callback(find(calls, "Предпросмотр"), ADMIN)
+        photo = next(c for c in calls if isinstance(c, SendPhoto))
+        self.assertIn("А &amp; Б", photo.caption)
+        self.assertIn("/dig", photo.caption)
+        initial = find(calls, "Сохранить")
+        calls = await self.callback(find(calls, "Изменить"), ADMIN, photo=True)
+        calls = await self.callback(find(calls, "Предпросмотр"), ADMIN)
+        await self.callback(initial, ADMIN, photo=True)
+        self.assertEqual(await game.get_object("ride", "Аврора"), old)
+        await self.callback(find(calls, "Сохранить"), ADMIN, photo=True)
+        await base_run()
+        self.assertIsNone(await game.get_object("ride", "Аврора"))
+        self.assertEqual(
+            await game.get_object("dig", "А & Б"),
+            dict(old, xp=old["xp"] + 10, prim=32, name="А & Б"),
+        )
 
     async def test_level_button_checks_its_owner_and_subscription(self):
         with patch.object(game, "level_up", new_callable=AsyncMock) as promote:

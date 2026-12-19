@@ -277,6 +277,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
     async def test_discoveries_and_group_scores_survive_level_up(self):
         await base_run()
         await game.user_register(1, "Игрок")
+        self.execute("UPDATE objects_ride SET min_level=1 WHERE name != 'ЭП2Д'")
         first = await game.play_action(1, "ride", -10)
         self.execute("UPDATE users SET last_laz_time = 0")
         second = await game.play_action(1, "ride", -20)
@@ -288,7 +289,7 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
                      "xp_stalk=100, xp_dig=100, object_status=1")
         self.assertEqual(await game.level_up(1), 1)
         await base_run()
-        self.assertEqual((await game.collection_counts(1))["ride"], (1, 4))
+        self.assertEqual((await game.collection_counts(1))["ride"], (1, 10))
         self.assertEqual((await game.get_chat_top(-10))[0]["xp"],
                          first["xp"] + 25)
         self.assertEqual((await game.get_chat_top(-20))[0]["xp"], second["xp"])
@@ -296,6 +297,10 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
 
     async def test_editor_commits_and_preserves_playable_ranges(self):
         await base_run()
+        self.execute(
+            "UPDATE objects_dig SET min_level=1 WHERE name != ?",
+            "Заброшенное купольное убежище",
+        )
         old = await game.get_object("dig", "Заброшенное купольное убежище")
         edited = dict(old, xp=50)
         await game.save_object("dig", edited, old)
@@ -306,6 +311,56 @@ class GameTests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             await game.save_object("dig", dict(edited, min_level=1), edited)
         self.assertEqual(await game.get_object("dig", old["name"]), edited)
+
+    async def test_move_updates_collections_targets_and_open_parades(self):
+        await base_run()
+        await game.user_register(1, "Игрок")
+        name = "ЖК Дом на Беговой"
+        old = await game.get_object("roof", name)
+        self.execute("INSERT INTO discoveries VALUES (1, 'roof', ?)", name)
+        self.execute(
+            "INSERT INTO parades (chat_id, command_id, category, object_name, "
+            "members, base_risk, deadline) VALUES (-1, 1, 'roof', ?, '[1]', 33, 99)",
+            name,
+        )
+        await game.save_object("stalk", old, old, source="roof")
+        await base_run()
+        self.assertIsNone(await game.get_object("roof", name))
+        self.assertEqual(await game.get_object("stalk", name), old)
+        self.assertEqual((await game.get_level_progress(1))["commands"], ["stalk"])
+        renamed = dict(old, name="Башня", xp=77)
+        await game.save_object("dig", renamed, old, source="stalk")
+        await base_run()
+        self.assertIsNone(await game.get_object("roof", name))
+        self.assertIsNone(await game.get_object("stalk", name))
+        self.assertEqual(await game.get_object("dig", "Башня"), renamed)
+        self.assertEqual(self.execute("SELECT * FROM discoveries"), [(1, "dig", "Башня")])
+        self.assertEqual(
+            self.execute("SELECT category, object_name, base_risk FROM parades"),
+            [("dig", "Башня", 33)],
+        )
+        progress = await game.get_level_progress(1)
+        self.assertEqual(progress["commands"], ["dig"])
+        self.assertEqual(progress["requirements"]["object"], "Башня")
+        with self.assertRaises(ValueError):
+            await game.save_object("ride", old, old, source="roof")
+
+    async def test_move_rolls_back_on_collision_or_empty_level(self):
+        await base_run()
+        old = await game.get_object("ride", "Аврора")
+        self.execute("INSERT INTO discoveries VALUES (2, 'ride', 'Аврора')")
+        self.execute("UPDATE objects_ride SET min_level=1 WHERE name != 'Аврора'")
+        other = await game.get_object("dig", "Убежище НИИ")
+        with self.assertRaisesRegex(ValueError, "уже есть"):
+            await game.save_object("dig", dict(old, name=other["name"]), old,
+                                   source="ride")
+        with self.assertRaisesRegex(ValueError, "уровне 0"):
+            await game.save_object("dig", old, old, source="ride")
+        self.assertEqual(await game.get_object("ride", "Аврора"), old)
+        self.assertEqual(await game.get_object("dig", other["name"]), other)
+        self.assertIsNone(await game.get_object("dig", "Аврора"))
+        self.assertEqual(self.execute("SELECT * FROM moved_objects"), [])
+        self.assertEqual(self.execute("SELECT * FROM discoveries"), [(2, "ride", "Аврора")])
 
     async def test_parallel_actions_share_one_cooldown(self):
         await base_run()

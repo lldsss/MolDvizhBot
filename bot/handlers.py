@@ -270,8 +270,7 @@ async def go(message: Message, command: CommandObject) -> None:
         caption = f"<b>🎉 Удачная вылазка</b>\nТы {past_tense} {name}\n\n"
         caption += f"<b>+{points}</b>"
     if result["new"]:
-        counts = await rq.collection_counts(player.id)
-        found, total = counts[action]
+        found, total = result["counts"]
         caption += f"\n✨ Новый объект в коллекции! {found}/{total}\n📖 /collection"
     if not await reply_with_catalog_photo(
         message, result["photo"], caption, category=action, name=result["name"],
@@ -320,8 +319,7 @@ async def command_me(message: Message) -> None:
     player = await prepare_player(message)
     if player is None:
         return
-    stats = await rq.get_user_data(player.id)
-    counts = await rq.collection_counts(player.id)
+    stats, counts = await rq.profile(player.id)
     found = sum(pair[0] for pair in counts.values())
     total = sum(pair[1] for pair in counts.values())
     lines = [
@@ -694,10 +692,10 @@ async def top_view(
             [("‹ Общий топ", TopPage(ranking="global").pack())]
         )
 
-    rankings = await rq.get_global_top()
     categories = list(RANKINGS)
     page = min(selection.page, len(categories))
     category = categories[page - 1]
+    rankings = await rq.get_global_top(category)
     rows = []
     if message.chat.type in (ChatType.GROUP, ChatType.SUPERGROUP):
         rows.append([("Топ чата", TopPage(ranking="chat").pack())])
@@ -816,7 +814,10 @@ router.message.register(promo_editor.enter_number,
                         promo_editor.Promo.activations, is_admin)
 router.message.register(promo_editor.enter_number, promo_editor.Promo.xp,
                         is_admin)
+router.message.register(object_editor.enter_search, object_editor.Editor.search, is_admin)
 router.message.register(object_editor.enter_name, object_editor.Editor.name, is_admin)
+router.message.register(object_editor.enter_name, object_editor.Editor.rename, is_admin)
+router.message.register(object_editor.enter_field, object_editor.Editor.field, is_admin)
 router.message.register(object_editor.enter_parameters,
                         object_editor.Editor.parameters, is_admin)
 router.message.register(object_editor.enter_photo, object_editor.Editor.photo, is_admin)

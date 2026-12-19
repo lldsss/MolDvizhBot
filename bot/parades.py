@@ -14,11 +14,14 @@ from aiogram.exceptions import (
 )
 from aiogram.filters.callback_data import CallbackData
 from aiogram.types import (
-    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyParameters,
+    CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message, ReplyParameters,
 )
 
 from bot.config import COLLECTIONS, PARADE_COOLDOWN_SECONDS
-from bot.media import VOKZAL_CREDIT, reply_with_catalog_photo
+from bot.media import (
+    CATEGORY_PHOTO_NOTE, VOKZAL_CREDIT, catalog_photo_choices,
+    reply_with_catalog_photo, resolve_catalog_photo,
+)
 from database import parades, requests
 
 logger = logging.getLogger(__name__)
@@ -104,7 +107,10 @@ async def card(parade: parades.Parade) -> tuple[str, InlineKeyboardMarkup | None
 
 def _photo_suffix(message: Message) -> str | None:
     if message.photo:
-        return VOKZAL_CREDIT if "Никонико962" in (message.caption or "") else ""
+        caption = message.caption or ""
+        if caption.endswith(CATEGORY_PHOTO_NOTE):
+            return CATEGORY_PHOTO_NOTE
+        return VOKZAL_CREDIT if "Никонико962" in caption else ""
     return None
 
 
@@ -113,7 +119,7 @@ async def publish(message: Message, parade: parades.Parade) -> None:
     obj = await requests.get_object(parade.category, parade.object_name)
     sent = await reply_with_catalog_photo(
         message, obj["photo"] if obj else None, text,
-        category=parade.category, name=parade.object_name, keyboard=keyboard,
+        category=parade.category, name=parade.object_name, keyboard=keyboard, category_fallback=True,
     )
     if not sent:
         sent = await message.reply(text, parse_mode="HTML", reply_markup=keyboard)
@@ -150,6 +156,24 @@ async def edit_card(
                    parse_mode="HTML")
     try:
         if suffix is None:
+            obj = await requests.get_object(parade.category, parade.object_name)
+            for source, note in catalog_photo_choices(
+                obj["photo"] if obj else None, parade.category, parade.object_name,
+                category_fallback=True,
+            ):
+                photo = await resolve_catalog_photo(source)
+                if photo is None:
+                    continue
+                try:
+                    await bot.edit_message_media(
+                        chat_id=chat_id, message_id=card_id, reply_markup=keyboard,
+                        media=InputMediaPhoto(media=photo, caption=text + note, parse_mode="HTML"),
+                    )
+                except TelegramBadRequest as error:
+                    if "message is not modified" not in error.message:
+                        continue
+                await parades.bind_card(parade.id, card_id, note)
+                return
             await bot.edit_message_text(text=text, **options)
         else:
             await bot.edit_message_caption(caption=text + suffix, **options)

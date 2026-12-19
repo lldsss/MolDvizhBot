@@ -51,6 +51,15 @@ VOKZAL_CREDIT = (
 )
 
 
+CATEGORY_PHOTOS = {
+    "dig": "photos/photo_1140230_0.jpg",
+    "roof": "photos/dom_na_begovoy.jpg",
+    "ride": DEFAULT_PHOTOS[("ride", "ЭП2Д")],
+    "stalk": "photos/photo_1129331_0.jpg",
+}
+CATEGORY_PHOTO_NOTE = "\n📷 Иллюстрация категории"
+
+
 PHOTO_HOSTS = {
     urlsplit(item["photo"]).netloc
     for group in (ROOFS, TRAINS, SHELTERS, ABANDONMENTS)
@@ -140,26 +149,37 @@ async def resolve_catalog_photo(
     return picture
 
 
+def catalog_photo_choices(source, category, name, *, category_fallback=False):
+    """Сначала фото из базы и каталога, затем иллюстрация для старых карточек."""
+    seen = set()
+    for value in (source, DEFAULT_PHOTOS.get((category, name))):
+        if value and value not in seen:
+            seen.add(value)
+            yield value, VOKZAL_CREDIT if value == VOKZAL_1853_PHOTO else ""
+    fallback = CATEGORY_PHOTOS.get(category)
+    if category_fallback and fallback and fallback not in seen:
+        yield fallback, CATEGORY_PHOTO_NOTE
+
+
 async def reply_with_catalog_photo(
     message: Message, source: str | None, caption: str, *,
     category: str, name: str, keyboard: InlineKeyboardMarkup | None = None,
+    category_fallback: bool = False,
 ) -> Message | None:
-    if not source:
+    if not source and not category_fallback:
         return None
-    default = DEFAULT_PHOTOS.get((category, name))
-    for candidate in dict.fromkeys((source, default)):
-        if candidate:
-            sent = await _reply_photo(message, candidate, caption, keyboard)
-            if sent:
-                return sent
+    for candidate, suffix in catalog_photo_choices(
+        source, category, name, category_fallback=category_fallback,
+    ):
+        sent = await _reply_photo(message, candidate, caption + suffix, keyboard)
+        if sent:
+            return sent
     return None
 
 
 async def _reply_photo(
     message: Message, source: str, caption: str, keyboard: InlineKeyboardMarkup | None,
 ) -> Message | None:
-    if source == VOKZAL_1853_PHOTO:
-        caption += VOKZAL_CREDIT
     options = dict(caption=caption, parse_mode="HTML", reply_markup=keyboard)
     key = (message.bot, source)
     file_id = _file_ids.get(key)

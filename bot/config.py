@@ -23,7 +23,7 @@ def _read_admin_ids() -> tuple[int, ...]:
     return tuple(dict.fromkeys(admin_ids))
 
 
-BOT_VERSION = "1.1"
+BOT_VERSION = "1.1a"
 ADMIN_IDS = _read_admin_ids()
 PAYMENT_SUPPORT_ID = ADMIN_IDS[0] if ADMIN_IDS else None
 COOLDOWN = 30 * 60
