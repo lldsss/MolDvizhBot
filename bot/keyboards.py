@@ -33,7 +33,7 @@ admin_panel = menu(
     [("🎟 Промокоды", "admin_promos"), ("🎉 События", "event_parameters")],
     [("🛠 Редактор объектов", "admin_objects"), ("ℹ️ Версия", "admin_version")],
     [("📣 Каналы спонсоров", "sponsors:list:0"), ("📊 Сводка", "admin_summary")],
-    [("🏷 Скидки в магазине", "shop_discount:")],
+    [("🏷 Скидки в магазине", "shop_discount:"), ("📢 Объявление", "admin_announcement")],
 )
 promo_panel = menu(
     [("Создать промокод", "promo_new")],

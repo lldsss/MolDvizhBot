@@ -1,6 +1,7 @@
 """Настройки доступа и исходные данные для новой игры."""
 
 import os
+from datetime import timedelta, timezone
 
 
 def _read_admin_ids() -> tuple[int, ...]:
@@ -23,7 +24,8 @@ def _read_admin_ids() -> tuple[int, ...]:
     return tuple(dict.fromkeys(admin_ids))
 
 
-BOT_VERSION = "1.1a"
+BOT_VERSION = "1.1b"
+MOSCOW = timezone(timedelta(hours=3))
 ADMIN_IDS = _read_admin_ids()
 PAYMENT_SUPPORT_ID = ADMIN_IDS[0] if ADMIN_IDS else None
 COOLDOWN = 30 * 60

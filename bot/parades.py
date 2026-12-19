@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import sqlite3
-from datetime import datetime, timedelta, timezone
+from datetime import datetime
 from html import escape
 from typing import Literal
 from weakref import WeakValueDictionary
@@ -17,7 +17,7 @@ from aiogram.types import (
     CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto, Message, ReplyParameters,
 )
 
-from bot.config import COLLECTIONS, PARADE_COOLDOWN_SECONDS
+from bot.config import COLLECTIONS, MOSCOW, PARADE_COOLDOWN_SECONDS
 from bot.media import (
     CATEGORY_PHOTO_NOTE, VOKZAL_CREDIT, catalog_photo_choices,
     reply_with_catalog_photo, resolve_catalog_photo,
@@ -25,7 +25,6 @@ from bot.media import (
 from database import parades, requests
 
 logger = logging.getLogger(__name__)
-MOSCOW = timezone(timedelta(hours=3))
 
 # Сохраняем порядок правок одной карточки, даже если на неё нажали одновременно.
 _card_locks: WeakValueDictionary[int, asyncio.Lock] = WeakValueDictionary()

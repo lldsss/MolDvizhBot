@@ -5,6 +5,7 @@ import tempfile
 import unittest
 from collections import OrderedDict
 from contextlib import chdir
+from datetime import datetime
 from io import BytesIO
 from pathlib import Path
 from unittest.mock import AsyncMock, patch
@@ -14,6 +15,7 @@ from aiogram.exceptions import (
     TelegramBadRequest,
     TelegramForbiddenError,
     TelegramNetworkError,
+    TelegramRetryAfter,
 )
 from aiogram.methods import (
     AnswerCallbackQuery,
@@ -741,7 +743,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(buttons, {"admin_promos", "event_parameters",
                                    "admin_objects", "admin_version",
                                    "sponsors:list:0", "admin_summary",
-                                   "shop_discount:"})
+                                   "shop_discount:", "admin_announcement"})
         calls = await self.callback("admin_promos", player=ADMIN, chat=ADMIN)
         self.assertTrue(any(isinstance(c, EditMessageText) for c in calls))
 
@@ -767,6 +769,86 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
             add.assert_awaited_once_with("SALE&GO", 50, 10)
         await self.command("/promo SALE&GO")
         self.assertEqual((await game.get_user_data(PLAYER))["xp_total"], 50)
+
+    async def test_announcement_only_once_to_groups_at_confirmation_time(self):
+        for chat in (GROUP, GROUP - 1, ADMIN, PLAYER):
+            await game.chat_register(chat, "Чат")
+        denied = await self.callback("admin_announcement", PLAYER)
+        self.assertEqual(denied[0].text, "Только для администратора")
+        await self.callback("admin_announcement", ADMIN, chat=ADMIN)
+        body = "Всем привет! 🏙\nУсловия <5 & >2"
+        with patch("bot.announcements.datetime") as clock:
+            clock.now.side_effect = [
+                datetime(2026, 12, 31, 23, 59), datetime(2027, 1, 1, 0, 3),
+            ]
+            calls = await self.command(body, ADMIN, ADMIN)
+            self.assertEqual(len(calls), 1)
+            preview = calls[0]
+            self.assertEqual(preview.chat_id, ADMIN)
+            self.assertIn("📢 Объявление от 31.12.2026 23:59\n" + body, preview.text)
+            code = preview.reply_markup.inline_keyboard[0][0].callback_data
+            denied = await self.callback(code, PLAYER, chat=ADMIN)
+            self.assertEqual(denied[0].text, "Только для администратора")
+            calls = await self.callback(code, ADMIN, chat=ADMIN)
+            clock.now.assert_called_with(config.MOSCOW)
+        messages = [c for c in calls if isinstance(c, SendMessage)]
+        self.assertCountEqual([c.chat_id for c in messages], [GROUP, GROUP - 1])
+        for msg in messages:
+            self.assertEqual(msg.text, "📢 Объявление от 01.01.2027 00:03\n" + body)
+            self.assertIsNone(msg.parse_mode)
+            self.assertIsNone(msg.reply_markup)
+        result = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("Успешных отправок: 2", result.text)
+        self.assertIn("Не удалось отправить: 0", result.text)
+        repeat = await self.callback(code, ADMIN, chat=ADMIN)
+        self.assertEqual(len(repeat), 1)
+        self.assertIn("устарел", repeat[0].text)
+
+    async def test_announcement_validation_edit_cancel_and_ownership(self):
+        await game.chat_register(GROUP, "Чат")
+        await self.callback("admin_announcement", ADMIN)
+        for text in ("   ", "а" * 4001):
+            calls = await self.command(text, ADMIN)
+            self.assertIn("4000", calls[0].text)
+        preview = (await self.command("Черновик", ADMIN))[0]
+        send, actions = preview.reply_markup.inline_keyboard
+        old_code = send[0].callback_data
+        with patch.object(handlers, "ADMIN_IDS", (ADMIN, PLAYER)):
+            other = await self.callback(old_code, PLAYER)
+            self.assertIn("устарел", other[0].text)
+        await self.callback(actions[0].callback_data, ADMIN)
+        updated = (await self.command("Вторая версия", ADMIN))[0]
+        self.assertIn("Вторая версия", updated.text)
+        send, actions = updated.reply_markup.inline_keyboard
+        self.assertIn("устарел", (await self.callback(old_code, ADMIN))[0].text)
+        await self.callback(actions[1].callback_data, ADMIN)
+        calls = await self.callback(send[0].callback_data, ADMIN)
+        self.assertEqual(len(calls), 1)
+        self.assertIn("устарел", calls[0].text)
+
+    async def test_announcement_retries_and_continues_after_failure(self):
+        for chat in (GROUP, GROUP - 1, GROUP - 2):
+            await game.chat_register(chat, "Чат")
+        await self.callback("admin_announcement", ADMIN, chat=ADMIN)
+        preview = (await self.command("Текст", ADMIN, ADMIN))[0]
+        code = preview.reply_markup.inline_keyboard[0][0].callback_data
+        attempts = []
+
+        def respond(bot, method, **kwargs):
+            if isinstance(method, SendMessage):
+                attempts.append(method.chat_id)
+                if method.chat_id == GROUP - 2:
+                    raise TelegramForbiddenError(method, "Forbidden")
+                if method.chat_id == GROUP and attempts.count(GROUP) == 1:
+                    raise TelegramRetryAfter(method, "Retry", retry_after=0)
+            return self.telegram_reply(bot, method, **kwargs)
+
+        self.api.side_effect = respond
+        calls = await self.callback(code, ADMIN, chat=ADMIN)
+        self.assertCountEqual(attempts, [GROUP - 2, GROUP - 1, GROUP, GROUP])
+        result = next(c for c in calls if isinstance(c, EditMessageText))
+        self.assertIn("Успешных отправок: 2", result.text)
+        self.assertIn("Не удалось отправить: 1", result.text)
 
     async def test_promo_delete_requires_current_admin_confirmation(self):
         await game.add_promo("KEEP", 5, 1)
@@ -819,7 +901,7 @@ class RouterTests(unittest.IsolatedAsyncioTestCase):
         )
 
     async def test_version_is_available_only_to_admin(self):
-        expected = "Версия бота: 1.1a"
+        expected = "Версия бота: 1.1b"
         calls = await self.command("/admin", player=ADMIN)
         reply = next(c for c in calls if isinstance(c, SendMessage))
         panel = reply.reply_markup

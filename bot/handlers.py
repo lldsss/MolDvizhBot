@@ -1,18 +1,9 @@
-import asyncio
-import logging
 from html import escape
 from random import choice
 
-from aiogram import Bot, F, Router
+from aiogram import F, Router
 from aiogram.enums import ChatType
-from aiogram.exceptions import (
-    TelegramAPIError,
-    TelegramBadRequest,
-    TelegramForbiddenError,
-    TelegramMigrateToChat,
-    TelegramNotFound,
-    TelegramRetryAfter,
-)
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.filters import Command, CommandObject, CommandStart
 from aiogram.filters.callback_data import CallbackData
 from aiogram.fsm.context import FSMContext
@@ -26,7 +17,7 @@ from aiogram.types import (
 )
 
 from bot import keyboards as kb
-from bot import object_editor, parades, promo_editor, shop, sponsors
+from bot import announcements, object_editor, parades, promo_editor, shop, sponsors
 from bot.activity import TrackActivity
 from bot.config import (
     ACTIONS,
@@ -43,7 +34,6 @@ tracker = TrackActivity()
 router.message.middleware(tracker)
 router.callback_query.middleware(tracker)
 router.pre_checkout_query.middleware(tracker)
-logger = logging.getLogger(__name__)
 VERSION_MESSAGE = f"Версия бота: {BOT_VERSION}"
 
 EVENT_PROMPTS = {
@@ -163,29 +153,6 @@ async def prepare_player(
         player.id, player.full_name, message.chat.id, message.chat.full_name, player.username
     )
     return player
-
-
-async def send_message_to_all_chats(text: str, bot: Bot) -> None:
-    for chat_id in await rq.all_chats_ids():
-        if chat_id >= 0:
-            continue
-        for attempt in range(2):
-            try:
-                await bot.send_message(chat_id, text, parse_mode="HTML")
-            except TelegramRetryAfter as error:
-                if attempt == 0:
-                    await asyncio.sleep(error.retry_after)
-                    continue
-                logger.warning("Telegram отложил рассылку повторно")
-            except (
-                TelegramForbiddenError,
-                TelegramMigrateToChat,
-                TelegramNotFound,
-            ):
-                await rq.delete_chat(chat_id)
-            except TelegramAPIError as error:
-                logger.warning("Ошибка рассылки (%s)", type(error).__name__)
-            break
 
 
 def format_xp_word(value: int) -> str:
@@ -459,6 +426,15 @@ async def admin_menu(callback: CallbackQuery, state: FSMContext) -> None:
                                          reply_markup=kb.promo_panel)
 
 
+@router.callback_query(F.data == "admin_announcement")
+@router.callback_query(F.data.startswith("announce_send_"))
+async def announcement_button(callback: CallbackQuery, state: FSMContext) -> None:
+    if callback.from_user.id not in ADMIN_IDS:
+        await callback.answer("Только для администратора", show_alert=True)
+        return
+    await announcements.handle_button(callback, state)
+
+
 @router.callback_query(F.data == "admin_summary")
 async def admin_summary(callback: CallbackQuery, state: FSMContext) -> None:
     if callback.from_user.id not in ADMIN_IDS:
@@ -590,7 +566,7 @@ async def event_callback(callback: CallbackQuery, state: FSMContext) -> None:
                 f"<b>Ивент «{name}» закончился</b>\n"
                 "До встречи в следующих ивентах!"
             )
-        await send_message_to_all_chats(text, callback.bot)
+        await announcements.send_message_to_all_chats(text, callback.bot)
     else:
         await state.update_data(parameter=parameter)
         await state.set_state(Form.event_parameter)
@@ -801,6 +777,9 @@ router.message.register(shop.payment_support, Command("paysupport"))
 router.message.register(shop.payment_terms, Command("terms"))
 router.message.register(shop.successful_payment, F.successful_payment)
 router.message.register(shop.refunded_payment, F.refunded_payment)
+router.message.register(
+    announcements.enter_text, announcements.Announcement.text, is_admin
+)
 router.message.register(shop.enter_discount, shop.DiscountEdit.percent, is_admin)
 router.callback_query.register(shop.shop_button, shop.ShopAction.filter())
 router.pre_checkout_query.register(shop.pre_checkout)
